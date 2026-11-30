@@ -1,7 +1,7 @@
-# 👗 Hermes-FreeLLM: Multi-Key Agent & Garment Analysis Studio
+# 👗 Hermes-FreeLLM: Multi-Key Agent & Google Drive Garment Studio
 
 > **Combines Nous Research Hermes Agent with FreeLLMAPI's Multi-Provider Rotation.**  
-> Aggregate 100+ free API keys, eliminate 429 quota disruptions with zero-context-loss failovers, and perform automated multimodal garment analysis with strict JSON extraction inside Google Colab.
+> Aggregate 100+ free API keys, eliminate 429 quota disruptions with zero-context-loss failovers, and perform multi-image Google Drive garment pack analysis with strict JSON extraction and automatic saving inside Google Colab.
 
 ---
 
@@ -9,10 +9,14 @@
 
 - **100+ Free API Key Rotator**: Seamlessly manages massive pools of keys across **Google Gemini Free Tier**, **Groq**, **OpenRouter**, **Cerebras**, **Mistral**, and **Together AI**.
 - **Context-Preserving Failover**: When an API key hits rate limits (RPM/TPM) or daily exhaustion (RPD), the request is automatically retried on the next available key **without losing conversation history, session memory, or image context**.
-- **Specialized Garment Analysis Engine**: Accepts fashion apparel and textile images (JPG, PNG, WebP), extracts fine-grained attributes (category, material composition, silhouette, neckline, patterns, colors, care, defects), and outputs **strictly validated JSON**.
+- **Multi-Image Google Drive Pack Analyzer**:
+  - Automatically scans garment folders (e.g. `sudathi saree images/0008_70485S163`) containing multiple shots (`..._1.jpg`, `..._2.jpg`, `..._6.jpg`, etc.).
+  - Combines observations from all angles into **ONE comprehensive `garment-analysis.json`**.
+  - **Saves the resulting `garment-analysis.json` directly back into that same Drive folder!**
+- **Strict JSON Schema Compliance**:
+  - Generates exact fields for `garment`, `upper_garment`, `lower_garment`, `background` (environment, objects, colors), `accessories` (necklace, earrings, bangles, rings), `makeup`, `nails`, `model` (poses, view, framing), `shots` breakdown, and `_meta`.
 - **Live Health & Quota Dashboard**: Real-time Gradio dashboard displaying active vs. exhausted keys, per-provider token counts, remaining cooldown timers, and a side-by-side garment inspection studio.
-- **Google Colab 1-Click Launch**: Includes a pre-configured Jupyter Notebook (`notebooks/hermes_garment_colab.ipynb`) that launches a public `gradio.live` link directly from a free Colab VM.
-- **Built-in OpenAI-Compatible Gateway**: Exposes a local `/v1/chat/completions` proxy so any external tool or Hermes Agent CLI can connect natively.
+- **Google Colab 1-Click Launch**: Includes a pre-configured Jupyter Notebook (`notebooks/hermes_garment_colab.ipynb`) with Google Drive mounting and public `gradio.live` link.
 
 ---
 
@@ -26,7 +30,7 @@
                                                  v
                       +----------------------------------------------------+
                       |            Gradio / FastAPI Web Dashboard          |
-                      |   [Garment Studio] [Key Monitor] [Hermes Chat]     |
+                      |   [Drive Pack Analyzer] [Key Monitor] [Chat]       |
                       +--------------------------+-------------------------+
                                                  |
                                                  v
@@ -55,46 +59,33 @@
 
 ---
 
-## 🚀 Quick Start (Google Colab)
+## 🚀 Quick Start in Google Colab
 
-### Option 1: Using the Colab Notebook
-1. Open Google Colab: [colab.research.google.com](https://colab.research.google.com).
-2. Upload and open [`notebooks/hermes_garment_colab.ipynb`](notebooks/hermes_garment_colab.ipynb).
-3. Run the cells in order. The last cell will output a public URL:
-   ```
-   Running on local URL: http://0.0.0.0:7860
-   Running on public URL: https://xxxxxxxx.gradio.live
-   ```
-4. Click the link to open your live dashboard!
+### 1. Mount Google Drive and Run Dashboard
+Open `notebooks/hermes_garment_colab.ipynb` in Colab, or run in a cell:
 
-### Option 2: Running via Colab Terminal / Code Cell
-```bash
-!git clone https://github.com/YOUR_USERNAME/llmapiworld.git
+```python
+# Mount your Drive
+from google.colab import drive
+drive.mount('/content/drive')
+
+# Clone & Install
+!git clone https://github.com/romitvaghani719-beep/llmapiworld.git
 %cd llmapiworld
 !pip install -r requirements.txt
+
+# Launch Dashboard with public URL
 !python main.py --mode both --share
 ```
 
----
+### 2. Batch Process Entire Drive Folders (Automated)
+To automatically analyze all garment folders in your Google Drive and save `garment-analysis.json` in each:
 
-## 💻 Local Installation
-
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/YOUR_USERNAME/llmapiworld.git
-   cd llmapiworld
-   ```
-
-2. **Install requirements:**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. **Run the Dashboard:**
-   ```bash
-   python main.py --mode both
-   ```
-   Open `http://localhost:7860` in your browser.
+```bash
+!python batch_drive_analyzer.py --folder "/content/drive/MyDrive/sudathi saree images"
+```
+- It automatically skips packs where `garment-analysis.json` is already present.
+- It rotates through all your free keys automatically when rate limits (429) occur.
 
 ---
 
@@ -113,61 +104,59 @@ Inside the Dashboard:
 
 ---
 
-## 👗 Garment Analysis Output Schema
-
-The engine outputs structured JSON matching industry apparel specifications:
+## 👗 Reference JSON Schema (`garment-analysis.json`)
 
 ```json
 {
-  "garment_category": "Blazer",
-  "sub_category": "Double-breasted Tailored Blazer",
-  "gender_target": "Women",
-  "colors": {
-    "primary": "Navy Blue",
-    "secondary": ["Gold"],
-    "palette_family": "Monochrome / Classic"
+  "id": "0008_70485S163",
+  "pack_id": "0008_70485S163",
+  "source": "sudathi",
+  "gender": "women",
+  "image_name": "Cream silk saree with gold floral border garden courtyard portrait",
+  "image_ratio": "4:5",
+  "fashion_mood": "festive ethnic",
+  "garment": {
+    "name": "cream floral printed saree with gold border and blouse",
+    "category": "Saree",
+    "category_family": "saree",
+    "occasion": "festive",
+    "fabric": "silk",
+    "upload_shows": "worn by a person",
+    "upper_garment": { ... },
+    "lower_garment": { ... },
+    "colors": [ ... ],
+    "design_pattern": "floral",
+    "work": ["embroidery", "zari"],
+    "work_level": "medium",
+    "best_outfit_colors": [ ... ]
   },
-  "fabric_material": {
-    "primary_estimate": "Wool Blend with Silk Lining",
-    "texture": "Smooth, Structured Weave",
-    "weight_feel": "Medium"
-  },
-  "style_and_cut": {
-    "fit": "Tailored",
-    "neckline_or_collar": "Peaked Lapel",
-    "sleeve_type": "Long Sleeve with button cuffs",
-    "closure_type": "Double-breasted Gold Buttons",
-    "pattern_print": "Solid",
-    "hemline": "Mid-hip straight hem"
-  },
-  "occasions": ["Business Formal", "Evening Cocktail"],
-  "care_instructions_estimate": ["Dry Clean Only"],
-  "condition_and_quality": {
-    "estimated_grade": "Pristine / New",
-    "visible_defects": ["None"],
-    "craftsmanship_notes": "Clean pick-stitching along lapels and functioning sleeve buttons"
-  },
-  "confidence_score": 0.98,
-  "summary": "High-end navy tailored double-breasted blazer featuring gold-tone engraved buttons and peak lapels."
+  "background": { ... },
+  "accessories": { ... },
+  "makeup": { ... },
+  "nails": { ... },
+  "model": { ... },
+  "shots": [
+    {
+      "image": "70485S163_1.jpg",
+      "kind": "garment detail",
+      "image_ratio": "4:5",
+      "view": null,
+      "face_visible": false,
+      "hands_visible": false
+    },
+    ...
+  ],
+  "_meta": {
+    "path": "0008_70485S163",
+    "model": "gemini-2.5-flash",
+    "pictures": 5,
+    "main_picture": "70485S163_2.jpg",
+    "pictures_used": { ... }
+  }
 }
 ```
 
 ---
 
-## 📦 Pushing to GitHub
-
-To push this project to your new GitHub repository:
-
-```bash
-git init
-git add .
-git commit -m "Initial commit: Hermes Agent + FreeLLM multi-key rotator and garment studio"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git
-git push -u origin main
-```
-
----
-
 ## 📄 License
-MIT License. Incorporates components inspired by [Nous Research Hermes Agent](https://github.com/nousresearch/hermes-agent) and [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi).
+MIT License. Inspired by [Nous Research Hermes Agent](https://github.com/nousresearch/hermes-agent) and [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi).

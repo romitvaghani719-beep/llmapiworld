@@ -6,12 +6,14 @@ from PIL import Image
 from core.rotator import MultiKeyRotator
 from core.session import SessionManager
 from core.garment_engine import GarmentAnalysisEngine, DEFAULT_GARMENT_PROMPT
+from core.pack_analyzer import DrivePackAnalyzer
 from core.hermes_adapter import HermesAgentAdapter
 
 # Initialize core services
 rotator = MultiKeyRotator(storage_path="data/keys.json")
 session_manager = SessionManager(db_path="data/sessions.db")
 garment_engine = GarmentAnalysisEngine(rotator=rotator, session_manager=session_manager)
+pack_analyzer = DrivePackAnalyzer(rotator=rotator)
 hermes_adapter = HermesAgentAdapter(rotator=rotator, session_manager=session_manager)
 
 def get_monitor_data():
@@ -109,6 +111,70 @@ def handle_garment_analysis(image, prompt, json_format, preferred_provider, curr
         error_msg = f"❌ Analysis Error: {str(e)}"
         return error_msg, json.dumps({"error": str(e)}, indent=2), "Error occurred during execution", current_session_id
 
+def handle_pack_analysis(folder_path, uploaded_files, pack_id, source, save_in_folder, provider_choice):
+    target = None
+    if folder_path and folder_path.strip():
+        target = folder_path.strip()
+    elif uploaded_files:
+        target = [f.name for f in uploaded_files]
+    else:
+        return "⚠️ Please provide either a folder path or upload image files.", "{}", "-", []
+
+    pref_prov = None if provider_choice == "Auto-Rotate (Best Available)" else provider_choice.lower()
+
+    try:
+        res = pack_analyzer.analyze_pack(
+            folder_or_files=target,
+            pack_id=pack_id.strip() if pack_id and pack_id.strip() else None,
+            source=source.strip() if source and source.strip() else "sudathi",
+            save_result=save_in_folder,
+            preferred_provider=pref_prov
+        )
+        parsed = res["parsed_json"]
+        saved_path = res["saved_file_path"]
+        key_rec = res["key_used"]
+
+        # Build shots table
+        shots_rows = []
+        for s in parsed.get("shots", []):
+            shots_rows.append([
+                s.get("image", "-"),
+                s.get("kind", "-"),
+                s.get("view", "-"),
+                s.get("pose", "-"),
+                "Yes" if s.get("face_visible") else "No",
+                "Yes" if s.get("hands_visible") else "No"
+            ])
+
+        # Build summary
+        g = parsed.get("garment", {})
+        m = parsed.get("model", {})
+        b = parsed.get("background", {})
+        summary_md = f"""### 👗 Pack Analysis: `{res['pack_id']}`
+- **Source:** `{parsed.get('source', 'sudathi')}` | **Gender:** `{parsed.get('gender', 'women')}` | **Mood:** `{parsed.get('fashion_mood', '-')}`
+- **Garment:** `{g.get('name', '-')}`
+- **Category:** `{g.get('category', '-')}` | **Fabric:** `{g.get('fabric', '-')}` | **Occasion:** `{g.get('occasion', '-')}`
+- **Design Pattern:** `{g.get('design_pattern', '-')}` ({g.get('design_description', '-')})
+- **Work:** `{', '.join(g.get('work', [])) if isinstance(g.get('work'), list) else '-'}` (Level: *{g.get('work_level', '-')}*)
+- **Model Pose / View:** `{m.get('view', '-')}` | `{m.get('pose', '-')}`
+- **Background:** `{b.get('name', '-')}` ({b.get('environment', '-')}, {b.get('lighting', '-')})
+"""
+        status_info = (
+            f"**Images Inspected:** `{res['total_images']}` | "
+            f"**Provider:** `{key_rec['provider'].upper()}` | "
+            f"**Key:** `{key_rec['masked_key']}` | "
+            f"**Model:** `{res['model_used']}`\n"
+        )
+        if saved_path:
+            status_info += f"\n💾 **Successfully Saved to:** `{saved_path}`"
+        else:
+            status_info += "\n*(File not saved to disk; output displayed below)*"
+
+        return summary_md, json.dumps(parsed, indent=2), status_info, shots_rows
+
+    except Exception as e:
+        return f"❌ Pack Analysis Error: {str(e)}", json.dumps({"error": str(e)}, indent=2), "Error occurred during execution", []
+
 def handle_hermes_chat(user_message, history, current_session_id, preferred_provider):
     if not user_message.strip():
         return history, current_session_id
@@ -161,14 +227,60 @@ def create_dashboard() -> gr.Blocks:
             """
             <div class="header-card">
                 <h1>👗 Hermes-FreeLLM: Multi-Key Agent & Garment Analysis</h1>
-                <p>100+ Free API Key Rotator &bull; Context-Preserving Automatic Failover &bull; Google Colab Native &bull; Strict JSON Output</p>
+                <p>100+ Free API Key Rotator &bull; Multi-Image Google Drive Packs &bull; Zero Context Loss Failover &bull; Strict JSON Output</p>
             </div>
             """
         )
 
         with gr.Tabs():
-            # TAB 1: Garment Analysis Studio
-            with gr.Tab("👗 Garment Analysis Studio"):
+            # TAB 1: Multi-Image Drive Pack Analyzer
+            with gr.Tab("📁 Multi-Image Drive Pack Analyzer"):
+                gr.Markdown("### 📂 Google Drive / Local Garment Pack Analyzer")
+                gr.Markdown(
+                    "Inspect multiple angles of a garment (`..._1.jpg`, `..._2.jpg`, etc.) and combine observations "
+                    "into **ONE comprehensive `garment-analysis.json`** matching your exact schema."
+                )
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        folder_input = gr.Textbox(
+                            placeholder="/content/drive/MyDrive/sudathi saree images/0008_70485S163",
+                            label="Google Drive / Local Folder Path (Colab: /content/drive/MyDrive/...)"
+                        )
+                        pack_files_upload = gr.File(
+                            file_count="multiple",
+                            file_types=["image"],
+                            label="OR Upload Multiple Images from Device"
+                        )
+                        with gr.Row():
+                            pack_id_input = gr.Textbox(placeholder="e.g. 0008_70485S163 (Auto-inferred from folder if empty)", label="Pack ID")
+                            source_input = gr.Textbox(value="sudathi", label="Brand / Source")
+                        
+                        pack_provider_choice = gr.Dropdown(
+                            choices=["Auto-Rotate (Best Available)", "Gemini", "Groq", "OpenRouter"],
+                            value="Auto-Rotate (Best Available)",
+                            label="Target Provider Strategy"
+                        )
+                        save_checkbox = gr.Checkbox(value=True, label="💾 Save 'garment-analysis.json' directly in folder")
+                        run_pack_btn = gr.Button("🚀 Analyze Multi-Image Pack (Auto-Rotate Keys)", variant="primary", size="lg")
+
+                    with gr.Column(scale=1):
+                        pack_exec_status = gr.Markdown("Ready to inspect pack.")
+                        pack_summary_display = gr.Markdown("### Pack Summary\n*Select a folder or upload images to begin.*")
+                        shots_table = gr.Dataframe(
+                            headers=["Image Filename", "Kind", "View", "Pose", "Face Visible", "Hands Visible"],
+                            label="📸 Per-Image Shots Breakdown",
+                            interactive=False
+                        )
+                        pack_json_display = gr.Code(label="Strict Garment Analysis JSON Output", language="json", lines=16)
+
+                run_pack_btn.click(
+                    fn=handle_pack_analysis,
+                    inputs=[folder_input, pack_files_upload, pack_id_input, source_input, save_checkbox, pack_provider_choice],
+                    outputs=[pack_summary_display, pack_json_display, pack_exec_status, shots_table]
+                )
+
+            # TAB 2: Single Garment Analysis Studio
+            with gr.Tab("👗 Single Garment Studio"):
                 with gr.Row():
                     with gr.Column(scale=1):
                         garment_image = gr.Image(type="pil", label="Upload Garment Image (JPG/PNG/WebP)")
@@ -201,7 +313,7 @@ def create_dashboard() -> gr.Blocks:
                     outputs=[summary_display, json_display, exec_status, current_session_state]
                 )
 
-            # TAB 2: Key & Quota Monitor
+            # TAB 3: Key & Quota Monitor
             with gr.Tab("📊 Key & Quota Monitor"):
                 gr.Markdown("### Real-Time API Key Pool & Health Dashboard")
                 with gr.Row():
@@ -235,7 +347,7 @@ def create_dashboard() -> gr.Blocks:
                     outputs=[gr.Textbox(visible=False), total_box, active_box, cooldown_box, exhausted_box, provider_table, keys_table]
                 )
 
-            # TAB 3: Bulk Key Management
+            # TAB 4: Bulk Key Management
             with gr.Tab("🔑 Key Management & Importer"):
                 gr.Markdown("### Bulk Import 100+ Free API Keys")
                 gr.Markdown(
@@ -256,7 +368,7 @@ def create_dashboard() -> gr.Blocks:
                     outputs=[import_status, total_box, active_box, cooldown_box, exhausted_box, provider_table, keys_table]
                 )
 
-            # TAB 4: Hermes Agent Interactive Chat
+            # TAB 5: Hermes Agent Interactive Chat
             with gr.Tab("🤖 Hermes Agent Chat"):
                 gr.Markdown("### Chat with Hermes Agent (Context-Preserved Across Key Rotations)")
                 chatbot = gr.Chatbot(label="Hermes Conversation", type="messages")
