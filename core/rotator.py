@@ -2,6 +2,7 @@ import time
 import re
 import json
 import logging
+import threading
 import urllib.request
 import urllib.error
 from typing import List, Dict, Any, Optional, Tuple
@@ -78,6 +79,7 @@ class KeyRecord:
         self.total_requests = 0
         self.successful_requests = 0
         self.failed_requests = 0
+        self.in_flight = 0
         self.last_used: Optional[float] = None
         self.last_error: Optional[str] = None
 
@@ -146,94 +148,103 @@ class KeyRecord:
 class MultiKeyRotator:
     def __init__(self, storage_path: str = "data/keys.json"):
         self.storage_path = storage_path
+        self._lock = threading.Lock()
         self.keys: List[KeyRecord] = []
         self._load_keys()
 
     def add_key(self, provider: str, api_key: str, supports_vision: Optional[bool] = None) -> KeyRecord:
-        provider = provider.lower().strip()
-        api_key = api_key.strip()
-        if not api_key:
-            raise ValueError("API key cannot be empty.")
-        
-        # Check duplicate
-        for k in self.keys:
-            if k.api_key == api_key:
-                return k
+        with self._lock:
+            provider = provider.lower().strip()
+            api_key = api_key.strip()
+            if not api_key:
+                raise ValueError("API key cannot be empty.")
+            
+            # Check duplicate
+            for k in self.keys:
+                if k.api_key == api_key:
+                    return k
 
-        cfg = PROVIDER_CONFIGS.get(provider, {})
-        vision = supports_vision if supports_vision is not None else cfg.get("supports_vision", True)
-        key_id = f"{provider}_{len(self.keys)+1}_{int(time.time()*1000)%10000}"
-        rec = KeyRecord(key_id=key_id, provider=provider, api_key=api_key, supports_vision=vision)
-        self.keys.append(rec)
-        self.save_keys()
-        return rec
+            cfg = PROVIDER_CONFIGS.get(provider, {})
+            vision = supports_vision if supports_vision is not None else cfg.get("supports_vision", True)
+            key_id = f"{provider}_{len(self.keys)+1}_{int(time.time()*1000)%10000}"
+            rec = KeyRecord(key_id=key_id, provider=provider, api_key=api_key, supports_vision=vision)
+            self.keys.append(rec)
+            self._save_keys_unlocked()
+            return rec
 
     def bulk_import_keys(self, raw_text: str) -> int:
         """
         Parses bulk keys from multi-line text.
-        Accepts:
-          - provider:api_key
-          - raw key (auto-detected by prefix)
-          - JSON array of keys
         """
         added_count = 0
         lines = raw_text.strip().splitlines()
-        for line in lines:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
+        with self._lock:
+            for line in lines:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
 
-            provider = None
-            key = None
+                provider = None
+                key = None
 
-            if ":" in line and not line.startswith("http"):
-                parts = line.split(":", 1)
-                provider = parts[0].strip().lower()
-                key = parts[1].strip()
-            else:
-                key = line
-                # Auto detect provider
-                if key.startswith("AIzaSy"):
-                    provider = "gemini"
-                elif key.startswith("gsk_"):
-                    provider = "groq"
-                elif key.startswith("sk-or-"):
-                    provider = "openrouter"
-                elif key.startswith("csk-"):
-                    provider = "cerebras"
+                if ":" in line and not line.startswith("http"):
+                    parts = line.split(":", 1)
+                    provider = parts[0].strip().lower()
+                    key = parts[1].strip()
                 else:
-                    provider = "openrouter"  # default fallback
+                    key = line
+                    # Auto detect provider
+                    if key.startswith("AIzaSy"):
+                        provider = "gemini"
+                    elif key.startswith("gsk_"):
+                        provider = "groq"
+                    elif key.startswith("sk-or-"):
+                        provider = "openrouter"
+                    elif key.startswith("csk-"):
+                        provider = "cerebras"
+                    else:
+                        provider = "openrouter"
 
-            if provider and key:
-                self.add_key(provider=provider, api_key=key)
-                added_count += 1
+                if provider and key:
+                    exists = any(k.api_key == key for k in self.keys)
+                    if not exists:
+                        cfg = PROVIDER_CONFIGS.get(provider, {})
+                        key_id = f"{provider}_{len(self.keys)+1}_{int(time.time()*1000)%10000}"
+                        rec = KeyRecord(key_id=key_id, provider=provider, api_key=key, supports_vision=cfg.get("supports_vision", True))
+                        self.keys.append(rec)
+                        added_count += 1
 
-        self.save_keys()
+            self._save_keys_unlocked()
         return added_count
 
     def select_next_key(self, require_vision: bool = False, preferred_provider: Optional[str] = None) -> Optional[KeyRecord]:
         """
-        Selects the best available key using round-robin and usage balancing.
+        Selects the best available key using round-robin, in-flight load balancing, and usage metrics.
         """
-        now = time.time()
-        # Refresh any expired cooldowns
-        for k in self.keys:
-            if k.status == "cooldown" and k.cooldown_until and now >= k.cooldown_until:
-                k.status = "active"
-                k.cooldown_until = None
+        with self._lock:
+            now = time.time()
+            for k in self.keys:
+                if k.status == "cooldown" and k.cooldown_until and now >= k.cooldown_until:
+                    k.status = "active"
+                    k.cooldown_until = None
 
-        candidates = [k for k in self.keys if k.is_available(require_vision=require_vision)]
-        if not candidates:
-            return None
+            candidates = [k for k in self.keys if k.is_available(require_vision=require_vision)]
+            if not candidates:
+                return None
 
-        if preferred_provider:
-            pref_candidates = [k for k in candidates if k.provider.lower() == preferred_provider.lower()]
-            if pref_candidates:
-                candidates = pref_candidates
+            if preferred_provider:
+                pref_candidates = [k for k in candidates if k.provider.lower() == preferred_provider.lower()]
+                if pref_candidates:
+                    candidates = pref_candidates
 
-        # Sort by total requests (least used first), then last used time
-        candidates.sort(key=lambda k: (k.total_requests, k.last_used or 0))
-        return candidates[0]
+            # Multi-worker load balancing:
+            # 1. Prefer keys with 0 in-flight requests
+            # 2. Prefer keys with lowest total requests
+            # 3. Prefer keys used furthest in the past
+            candidates.sort(key=lambda k: (k.in_flight, k.total_requests, k.last_used or 0))
+            chosen = candidates[0]
+            chosen.in_flight += 1
+            return chosen
 
     def execute_chat_completion(
         self,
@@ -295,85 +306,89 @@ class MultiKeyRotator:
                 payload["response_format"] = response_format
 
             try:
-                logger.info(f"Dispatching turn to [{key_record.provider}:{key_record.masked_key}] using model '{target_model}'")
-                status_code = 0
-                error_body = ""
-                data = None
+                try:
+                    logger.info(f"Dispatching turn to [{key_record.provider}:{key_record.masked_key}] using model '{target_model}'")
+                    status_code = 0
+                    error_body = ""
+                    data = None
 
-                if HAS_HTTPX:
-                    with httpx.Client(timeout=60.0) as client:
-                        resp = client.post(base_url, headers=headers, json=payload)
-                        status_code = resp.status_code
-                        if status_code == 200:
-                            data = resp.json()
+                    if HAS_HTTPX:
+                        with httpx.Client(timeout=60.0) as client:
+                            resp = client.post(base_url, headers=headers, json=payload)
+                            status_code = resp.status_code
+                            if status_code == 200:
+                                data = resp.json()
+                            else:
+                                error_body = resp.text
+                    else:
+                        req_data = json.dumps(payload).encode("utf-8")
+                        req = urllib.request.Request(base_url, data=req_data, headers=headers, method="POST")
+                        try:
+                            with urllib.request.urlopen(req, timeout=60) as resp:
+                                status_code = resp.status
+                                data = json.loads(resp.read().decode("utf-8"))
+                        except urllib.error.HTTPError as he:
+                            status_code = he.code
+                            error_body = he.read().decode("utf-8", errors="replace")
+
+                    if status_code == 200 and data is not None:
+                        key_record.mark_success()
+                        self.save_keys()
+                        content = data["choices"][0]["message"]["content"]
+                        return {
+                            "content": content,
+                            "key_record": key_record.to_dict(),
+                            "model": target_model,
+                            "raw_response": data,
+                            "attempts_used": attempts
+                        }
+
+                    # Handle Rate Limit / Quota Failures
+                    last_error_details = f"HTTP {status_code}: {error_body[:300]}"
+                    logger.warning(f"Provider {key_record.provider} returned status {status_code}: {last_error_details}")
+
+                    if status_code == 429:
+                        # Check for daily exhaustion vs RPM cooldown
+                        is_daily = False
+                        if "QuotaFailure" in error_body or "PerDay" in error_body or "daily limit" in error_body.lower():
+                            is_daily = True
+
+                        if is_daily:
+                            key_record.mark_exhausted(reason=f"Daily Quota Exceeded ({status_code})")
                         else:
-                            error_body = resp.text
-                else:
-                    req_data = json.dumps(payload).encode("utf-8")
-                    req = urllib.request.Request(base_url, data=req_data, headers=headers, method="POST")
-                    try:
-                        with urllib.request.urlopen(req, timeout=60) as resp:
-                            status_code = resp.status
-                            data = json.loads(resp.read().decode("utf-8"))
-                    except urllib.error.HTTPError as he:
-                        status_code = he.code
-                        error_body = he.read().decode("utf-8", errors="replace")
+                            cooldown_secs = provider_cfg.get("cooldown_rpm_seconds", 60)
+                            key_record.mark_cooldown(cooldown_secs, reason="Rate Limit 429")
+                        
+                        self.save_keys()
+                        continue  # Seamlessly try next key with exact same messages!
 
-                if status_code == 200 and data is not None:
-                    key_record.mark_success()
-                    self.save_keys()
-                    content = data["choices"][0]["message"]["content"]
-                    return {
-                        "content": content,
-                        "key_record": key_record.to_dict(),
-                        "model": target_model,
-                        "raw_response": data,
-                        "attempts_used": attempts
-                    }
+                    elif status_code in (401, 403):
+                        if "quota" in error_body.lower() or "credit" in error_body.lower():
+                            key_record.mark_exhausted("Quota or credits exhausted")
+                        else:
+                            key_record.status = "disabled"
+                            key_record.last_error = f"Auth error ({status_code})"
+                        self.save_keys()
+                        continue
 
-                # Handle Rate Limit / Quota Failures
-                last_error_details = f"HTTP {status_code}: {error_body[:300]}"
-                logger.warning(f"Provider {key_record.provider} returned status {status_code}: {last_error_details}")
-
-                if status_code == 429:
-                    # Check for daily exhaustion vs RPM cooldown
-                    is_daily = False
-                    if "QuotaFailure" in error_body or "PerDay" in error_body or "daily limit" in error_body.lower():
-                        is_daily = True
-
-                    if is_daily:
-                        key_record.mark_exhausted(reason=f"Daily Quota Exceeded ({status_code})")
+                    elif status_code >= 500:
+                        key_record.mark_cooldown(30, reason=f"Upstream server error {status_code}")
+                        self.save_keys()
+                        continue
                     else:
-                        cooldown_secs = provider_cfg.get("cooldown_rpm_seconds", 60)
-                        key_record.mark_cooldown(cooldown_secs, reason="Rate Limit 429")
-                    
-                    self.save_keys()
-                    continue  # Seamlessly try next key with exact same messages!
+                        key_record.mark_failure(last_error_details)
+                        self.save_keys()
+                        continue
 
-                elif status_code in (401, 403):
-                    if "quota" in error_body.lower() or "credit" in error_body.lower():
-                        key_record.mark_exhausted("Quota or credits exhausted")
-                    else:
-                        key_record.status = "disabled"
-                        key_record.last_error = f"Auth error ({status_code})"
+                except Exception as e:
+                    last_error_details = str(e)
+                    logger.error(f"Network error on key [{key_record.provider}:{key_record.masked_key}]: {e}")
+                    key_record.mark_cooldown(30, reason=f"Connection/Timeout error: {str(e)[:80]}")
                     self.save_keys()
                     continue
-
-                elif status_code >= 500:
-                    key_record.mark_cooldown(30, reason=f"Upstream server error {status_code}")
-                    self.save_keys()
-                    continue
-                else:
-                    key_record.mark_failure(last_error_details)
-                    self.save_keys()
-                    continue
-
-            except Exception as e:
-                last_error_details = str(e)
-                logger.error(f"Network error on key [{key_record.provider}:{key_record.masked_key}]: {e}")
-                key_record.mark_cooldown(30, reason=f"Connection/Timeout error: {str(e)[:80]}")
-                self.save_keys()
-                continue
+            finally:
+                with self._lock:
+                    key_record.in_flight = max(0, key_record.in_flight - 1)
 
         raise RuntimeError(f"Failed to complete request after {attempts} attempts. Last error: {last_error_details}")
 
@@ -426,6 +441,10 @@ class MultiKeyRotator:
         }
 
     def save_keys(self):
+        with self._lock:
+            self._save_keys_unlocked()
+
+    def _save_keys_unlocked(self):
         try:
             data = []
             for k in self.keys:
