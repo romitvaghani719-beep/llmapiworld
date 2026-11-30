@@ -59,24 +59,65 @@
 
 ---
 
-## 🚀 Quick Start in Google Colab
+## ⚡ 1-Cell Complete Execution in Google Colab
 
-### 1. Mount Google Drive and Run Dashboard
-Open `notebooks/hermes_garment_colab.ipynb` in Colab, or run in a cell:
+Copy and paste this **single cell** into any new Google Colab notebook to run the entire pipeline end-to-end:
 
 ```python
-# Mount your Drive
-from google.colab import drive
-drive.mount('/content/drive')
+#@title 🚀 1-CLICK ALL-IN-ONE BATCH GARMENT ANALYZER
+import os
 
-# Clone & Install
-!git clone https://github.com/romitvaghani719-beep/llmapiworld.git
-%cd llmapiworld
-!pip install -r requirements.txt
+# 1. Mount Google Drive
+if not os.path.exists('/content/drive'):
+    from google.colab import drive
+    drive.mount('/content/drive')
 
-# Launch Dashboard with public URL
-!python main.py --mode both --share
+# 2. Clone or update repository
+if not os.path.exists('/content/llmapiworld'):
+    !git clone https://github.com/romitvaghani719-beep/llmapiworld.git /content/llmapiworld
+else:
+    %cd /content/llmapiworld
+    !git pull origin main
+
+%cd /content/llmapiworld
+
+# 3. Install dependencies
+!pip install -q gradio fastapi uvicorn httpx pillow pydantic python-dotenv
+
+# 4. PASTE YOUR 100+ FREE API KEYS HERE (one per line):
+MY_100_API_KEYS = """
+# Paste your keys below (gemini:AIzaSy..., groq:gsk_..., openrouter:sk-or-..., etc.):
+
+"""
+
+# 5. Load Keys into the Rotator Pool
+from core.rotator import MultiKeyRotator
+rotator = MultiKeyRotator('data/keys.json')
+
+keys_to_import = MY_100_API_KEYS.strip()
+drive_keys_file = "/content/drive/MyDrive/keys.txt"
+if os.path.exists(drive_keys_file):
+    print(f"📄 Auto-loading keys from Google Drive: {drive_keys_file}")
+    with open(drive_keys_file, "r", encoding="utf-8") as f:
+        keys_to_import += "\n" + f.read()
+
+if keys_to_import:
+    imported = rotator.bulk_import_keys(keys_to_import)
+    print(f"🔑 Loaded {imported} keys.")
+
+stats = rotator.get_stats()
+print(f"📊 Active Key Pool: {stats['active_keys']} active keys across {len(stats['by_provider'])} providers.")
+
+# 6. Execute Batch Garment Analysis on your 1000+ folders!
+TARGET_DRIVE_FOLDER = "/content/drive/MyDrive/Gemini/Ecom Photoshoot/ALL IMAGE/Vastralook Saree/libas/libas saree images"
+PARALLEL_WORKERS = 4
+
+!python batch_drive_analyzer.py --folder "$TARGET_DRIVE_FOLDER" --workers $PARALLEL_WORKERS
 ```
+
+---
+
+## 🚀 Step-by-Step Google Colab Guide
 
 ### 2. Batch Process Entire Drive Folders (Automated)
 To automatically analyze all garment folders in your Google Drive and save `garment-analysis.json` in each:
