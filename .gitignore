@@ -1,0 +1,24 @@
+# Upstream reference repos (downloaded for research/cloning)
+freellmapi/
+hermes-agent/
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.env
+venv/
+env/
+.venv/
+
+# Session and key data persistence (auto-generated at runtime)
+data/*.db
+data/*.json
+!data/.gitkeep
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
