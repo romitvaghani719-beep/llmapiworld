@@ -839,7 +839,8 @@ def render_garment_html(
         <span class="chip">{mood}</span>
         <span class="chip">Ratio {image_ratio}</span>
         <span class="chip">{_esc(meta.get('pictures', len(shot_srcs)))} Images</span>
-        <span class="chip">{_esc(meta.get('model', '-'))}</span>
+        <span class="chip">{_esc(meta.get('api_provider') or meta.get('provider') or 'api')} &bull; {_esc(meta.get('model', '-'))}</span>
+        <span class="chip">{_esc(meta.get('analysed_at', '-'))}</span>
       </div>
     </div>
     <div>{drive_link_html}</div>
@@ -947,7 +948,10 @@ def render_garment_html(
         <div class="card">
           <div class="card-title">Drive Reference &amp; Pictures Used</div>
           <div class="path-box"><b>Folder Path:</b> {folder_disp}</div>
-          <div class="kv-row" style="margin-top:8px;"><span>Analysed At</span><span>{_esc(meta.get('analysed_at', '-'))}</span></div>
+          <div class="kv-row" style="margin-top:8px;"><span>API Provider</span><span>{_esc(meta.get('api_provider') or meta.get('provider'))}</span></div>
+          <div class="kv-row"><span>Model Used</span><span>{_esc(meta.get('model'))}</span></div>
+          <div class="kv-row"><span>Analysed At</span><span>{_esc(meta.get('analysed_at'))}</span></div>
+          <div class="kv-row"><span>Timestamp</span><span>{_esc(meta.get('timestamp'))}</span></div>
           {pics_used_rows}
         </div>
         <div class="card">

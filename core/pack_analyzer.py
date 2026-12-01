@@ -182,7 +182,9 @@ Instructions:
         if parsed_json is None or result is None:
             raise RuntimeError(f"Model returned invalid/incomplete JSON after {max_parse_retries + 1} attempts: {last_parse_err}")
 
-        analysed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        now_ts = int(time.time())
+        analysed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
+        api_provider = str((result.get("key_record") or {}).get("provider") or "").strip().lower()
         normalized_json = normalize_pack_schema(
             parsed=parsed_json,
             pack_id=pack_id,
@@ -190,6 +192,8 @@ Instructions:
             filenames_list=filenames_list,
             model_name=result["model"],
             analysed_at=analysed_at,
+            api_provider=api_provider,
+            analysed_timestamp=now_ts,
         )
 
         # Save garment-analysis.json AND garment-analysis.html into target folder
@@ -231,6 +235,9 @@ Instructions:
             "drive_url": drive_url,
             "parsed_json": normalized_json,
             "key_used": result["key_record"],
+            "provider_used": api_provider,
             "model_used": result["model"],
+            "analysed_at": analysed_at,
+            "timestamp": now_ts,
             "attempts_used": result["attempts_used"],
         }

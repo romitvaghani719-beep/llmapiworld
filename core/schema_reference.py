@@ -1,5 +1,6 @@
 import json
-from typing import Dict, Any
+import time
+from typing import Dict, Any, Optional
 
 # Exact reference JSON structure provided for garment analysis
 REFERENCE_JSON_SCHEMA = {
@@ -240,6 +241,7 @@ REFERENCE_JSON_SCHEMA = {
   "_meta": {
     "path": "0008_70485S163",
     "model": "Qwen/Qwen3.5-4B",
+    "api_provider": "openrouter",
     "parts": [
       "garment",
       "background",
@@ -248,6 +250,7 @@ REFERENCE_JSON_SCHEMA = {
       "model"
     ],
     "analysed_at": "2026-11-11T13:01:36Z",
+    "timestamp": 1794402096,
     "pictures": 5,
     "main_picture": "70485S163_2.jpg",
     "pictures_used": {
@@ -316,6 +319,8 @@ def normalize_pack_schema(
     filenames_list: list,
     model_name: str,
     analysed_at: str,
+    api_provider: str = "",
+    analysed_timestamp: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Rebuilds parsed dict into the exact reference key order and ensures
@@ -391,8 +396,13 @@ def normalize_pack_schema(
     meta = dict(parsed.get("_meta") or {}) if isinstance(parsed.get("_meta"), dict) else {}
     meta["path"] = pack_id
     meta["model"] = model_name
+    if api_provider:
+        meta["api_provider"] = api_provider
+    elif not meta.get("api_provider"):
+        meta["api_provider"] = "unknown"
     meta["parts"] = meta.get("parts") or ["garment", "background", "accessories", "beauty", "model"]
     meta["analysed_at"] = analysed_at
+    meta["timestamp"] = analysed_timestamp if analysed_timestamp is not None else int(time.time())
     meta["pictures"] = len(filenames_list)
     if meta.get("main_picture") not in filenames_list:
         meta["main_picture"] = filenames_list[0] if filenames_list else None

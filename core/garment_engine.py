@@ -2,6 +2,7 @@ import os
 import re
 import io
 import json
+import time
 import base64
 from typing import Dict, Any, Optional, Union
 from PIL import Image
@@ -270,6 +271,18 @@ class GarmentAnalysisEngine:
         raw_content = response_result["content"]
         parsed_json = self.clean_and_parse_json(raw_content)
 
+        now_ts = int(time.time())
+        analysed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
+        api_provider = str((response_result.get("key_record") or {}).get("provider") or "").strip().lower()
+        if isinstance(parsed_json, dict):
+            meta = dict(parsed_json.get("_meta") or {}) if isinstance(parsed_json.get("_meta"), dict) else {}
+            meta["model"] = response_result["model"]
+            if api_provider:
+                meta["api_provider"] = api_provider
+            meta["analysed_at"] = analysed_at
+            meta["timestamp"] = now_ts
+            parsed_json["_meta"] = meta
+
         # Record assistant response in session store so follow-up conversations have full context
         self.session_manager.add_message(
             session_id=session_id,
@@ -282,6 +295,9 @@ class GarmentAnalysisEngine:
             "parsed_json": parsed_json,
             "raw_text": raw_content,
             "key_used": response_result["key_record"],
+            "provider_used": api_provider,
             "model_used": response_result["model"],
+            "analysed_at": analysed_at,
+            "timestamp": now_ts,
             "attempts_used": response_result["attempts_used"]
         }
