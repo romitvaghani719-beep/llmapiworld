@@ -741,13 +741,12 @@ def render_garment_html(
     <!-- RIGHT TABBED ANALYTICS -->
     <main class="right-col">
       <nav class="tabs-bar">
-        <button type="button" class="tab-btn active" onclick="openTab(event, 'tab-overview')">Overview</button>
+        <button type="button" class="tab-btn active" onclick="openTab(event, 'tab-overview')">Overview &amp; Styling</button>
         <button type="button" class="tab-btn" onclick="openTab(event, 'tab-shots')">Shots Gallery ({len(shot_srcs)})</button>
-        <button type="button" class="tab-btn" onclick="openTab(event, 'tab-beauty')">Accessories &amp; Beauty</button>
         <button type="button" class="tab-btn" onclick="openTab(event, 'tab-json')">Raw JSON &amp; Drive</button>
       </nav>
 
-      <!-- TAB 1: OVERVIEW -->
+      <!-- TAB 1: UNIFIED OVERVIEW + ACCESSORIES & BEAUTY -->
       <section id="tab-overview" class="tab-pane active">
         <div class="kpi-grid">
           <div class="kpi"><div class="kpi-lbl">Category</div><div class="kpi-val">{_esc(garment.get('category'))}</div></div>
@@ -781,6 +780,24 @@ def render_garment_html(
           </div>
         </div>
 
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Accessories</div>
+            <div class="kv-row"><span>Style</span><span>{_esc(acc_summary.get('look'))} &bull; {_esc(acc_summary.get('style'))}</span></div>
+            <div class="kv-row"><span>Weight / Metal</span><span>{_esc(acc_summary.get('weight'))} / {_esc(acc_summary.get('metal'))}</span></div>
+            <div class="section-sub">Detected Items</div>
+            {acc_html}
+          </div>
+
+          <div class="card">
+            <div class="card-title">Makeup &amp; Nails</div>
+            <div class="section-sub" style="margin-top:0;">Makeup</div>
+            {makeup_html}
+            <div class="section-sub">Nails</div>
+            {''.join(nails_rows)}
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-title">Model &amp; Suggested Poses</div>
           <div class="grid-2">
@@ -806,28 +823,7 @@ def render_garment_html(
         </div>
       </section>
 
-      <!-- TAB 3: ACCESSORIES & BEAUTY -->
-      <section id="tab-beauty" class="tab-pane">
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-title">Accessories</div>
-            <div class="kv-row"><span>Style</span><span>{_esc(acc_summary.get('look'))} &bull; {_esc(acc_summary.get('style'))}</span></div>
-            <div class="kv-row"><span>Weight / Metal</span><span>{_esc(acc_summary.get('weight'))} / {_esc(acc_summary.get('metal'))}</span></div>
-            <div class="section-sub">Items</div>
-            {acc_html}
-          </div>
-
-          <div class="card">
-            <div class="card-title">Makeup &amp; Nails</div>
-            <div class="section-sub" style="margin-top:0;">Makeup</div>
-            {makeup_html}
-            <div class="section-sub">Nails</div>
-            {''.join(nails_rows)}
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB 4: RAW JSON & DRIVE -->
+      <!-- TAB 3: RAW JSON & DRIVE -->
       <section id="tab-json" class="tab-pane">
         <div class="card">
           <div class="card-title">Drive Reference &amp; Pictures Used</div>
