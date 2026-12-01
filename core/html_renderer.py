@@ -43,7 +43,8 @@ def _render_color_bar_and_swatches(colors: Optional[List[Dict[str, Any]]], title
         return ""
 
     bar_segments = []
-    swatch_items = []
+    legend_items = []
+    badge_items = []
     for c in colors:
         if not isinstance(c, dict):
             continue
@@ -62,20 +63,51 @@ def _render_color_bar_and_swatches(colors: Optional[List[Dict[str, Any]]], title
                 f"<div class='bar-seg' style='width:{pct_val}%;background:{rgb_css};' "
                 f"title='{name} ({pct_val:.0f}%) {hex_code}'></div>"
             )
-            pct_badge = f"<span class='pct-badge'>{pct_val:.0f}%</span>"
+            legend_items.append(
+                f"<span class='color-leg-item' title='{hex_code}'>"
+                f"<span class='leg-dot' style='background:{rgb_css};'></span>"
+                f"<span class='leg-name'>{name}</span>"
+                f"<span class='leg-pct'>{pct_val:.0f}%</span>"
+                f"</span>"
+            )
         else:
-            pct_badge = ""
+            badge_items.append(
+                f"<span class='color-badge' title='{hex_code}'>"
+                f"<span class='leg-dot' style='background:{rgb_css};'></span>"
+                f"<span>{name}</span>"
+                f"</span>"
+            )
 
-        swatch_items.append(
-            f"<div class='swatch-chip' title='{hex_code}'>"
-            f"<span class='swatch-dot' style='background:{rgb_css};'></span>"
-            f"<div class='swatch-name'>{name} {pct_badge}</div>"
-            f"</div>"
-        )
-
-    bar_html = f"<div class='color-bar'>{''.join(bar_segments)}</div>" if bar_segments else ""
     heading = f"<div class='section-sub'>{html.escape(title)}</div>" if title else ""
-    return f"{heading}{bar_html}<div class='swatch-grid'>{''.join(swatch_items)}</div>"
+    if bar_segments:
+        bar_html = f"<div class='color-bar'>{''.join(bar_segments)}</div>"
+        leg_html = f"<div class='color-legend'>{''.join(legend_items)}</div>"
+        extra_badges = f"<div class='color-badges' style='margin-top:4px;'>{''.join(badge_items)}</div>" if badge_items else ""
+        return f"{heading}{bar_html}{leg_html}{extra_badges}"
+    return f"{heading}<div class='color-badges'>{''.join(badge_items)}</div>"
+
+
+def _render_inline_color_span(color_obj: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(color_obj, dict):
+        return ""
+    c_dict = color_obj.get("color") if isinstance(color_obj.get("color"), dict) else color_obj
+    rgb = c_dict.get("rgb", [148, 163, 184])
+    rgb_css = _rgb_str(rgb)
+    hex_code = _rgb_hex(rgb)
+    cname = _esc(c_dict.get("name", "-"))
+    pct = c_dict.get("percent")
+    pct_html = ""
+    if pct is not None:
+        try:
+            pct_html = f" <span class='leg-pct'>{float(pct):.0f}%</span>"
+        except (TypeError, ValueError):
+            pct_html = ""
+    return (
+        f"<span class='inline-swatch'>"
+        f"<span class='mini-dot' style='background:{rgb_css};' title='{hex_code}'></span>"
+        f"<span style='text-transform:capitalize;'>{cname}{pct_html}</span>"
+        f"</span>"
+    )
 
 
 def _render_single_color_pill(label: str, color_obj: Optional[Dict[str, Any]], item_name: Optional[str] = None) -> str:
@@ -289,20 +321,30 @@ def render_garment_html(
                 f"<div class='mini-card'>{_render_color_bar_and_swatches(obj.get('colors'), obj.get('name', 'Object'))}</div>"
             )
 
-    # Accessories
+    # Accessories (single-row layout: title + details on left, color swatch in the same row on right)
     acc_summary = accessories.get("summary") or {}
-    acc_cards = []
+    acc_rows = []
     for key in ("necklace", "earrings", "maang_tikka", "veni", "glasses", "purse", "belt", "watch", "bangles", "bracelet", "ring", "footwear"):
         item = accessories.get(key)
         if not item or not isinstance(item, dict):
             continue
+        label_str = key.replace("_", " ").title()
         sub_bits = [f"{_esc(v)}" for k, v in item.items() if k not in ("colors", "stones", "color") and v is not None]
-        c_block = _render_color_bar_and_swatches(item.get("colors")) if item.get("colors") else _render_single_color_pill("Color", item.get("color"))
-        acc_cards.append(
-            f"<div class='mini-card'><strong>{_esc(key.replace('_', ' ').title())}</strong> "
-            f"<span class='desc-muted'>{' &bull; '.join(sub_bits)}</span>{c_block}</div>"
+        detail_html = f" <span class='desc-muted'>{' &bull; '.join(sub_bits)}</span>" if sub_bits else ""
+        color_list = item.get("colors") if isinstance(item.get("colors"), list) else []
+        if color_list:
+            color_spans = " ".join(_render_inline_color_span(c) for c in color_list if isinstance(c, dict))
+        elif isinstance(item.get("color"), dict):
+            color_spans = _render_inline_color_span(item.get("color"))
+        else:
+            color_spans = "<span class='desc-muted'>—</span>"
+        acc_rows.append(
+            f"<div class='kv-row acc-row'>"
+            f"<span class='acc-left'><strong style='color:var(--text);'>{_esc(label_str)}</strong>{detail_html}</span>"
+            f"<span class='acc-right'>{color_spans}</span>"
+            f"</div>"
         )
-    acc_html = "".join(acc_cards) or "<div class='muted'>No prominent accessories detected.</div>"
+    acc_html = "".join(acc_rows) or "<div class='muted'>No prominent accessories detected.</div>"
 
     # Makeup (skip null fields so it's super clean and non-text-heavy!)
     makeup_rows = []
@@ -670,47 +712,55 @@ def render_garment_html(
   @media (max-width: 1200px) {{ .grid-3 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
   @media (max-width: 860px) {{ .grid-3 {{ grid-template-columns: 1fr; }} }}
 
-  /* Color Swatches */
-  .section-sub {{ font-size: 0.75rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 12px 0 6px 0; }}
+  /* Color Bar Legend & Compact Badges */
+  .section-sub {{ font-size: 0.74rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 11px 0 5px 0; }}
   .section-sub:first-child {{ margin-top: 0; }}
   .color-bar {{
     display: flex;
-    height: 14px;
+    height: 11px;
     border-radius: 999px;
     overflow: hidden;
     border: 1px solid var(--border);
-    margin-bottom: 10px;
+    margin-bottom: 6px;
   }}
   .bar-seg {{ height: 100%; }}
-  .swatch-grid {{ display: flex; flex-wrap: wrap; gap: 8px; }}
-  .swatch-chip {{
+  .color-legend {{
     display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
     align-items: center;
-    gap: 8px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 6px 10px;
+    margin-bottom: 4px;
   }}
-  .swatch-dot {{
-    width: 22px;
-    height: 22px;
+  .color-leg-item {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.78rem;
+  }}
+  .leg-dot {{
+    width: 10px;
+    height: 10px;
     border-radius: 50%;
-    border: 2px solid #ffffff;
-    box-shadow: 0 0 0 1px rgba(15,23,42,0.18);
+    border: 1px solid rgba(15,23,42,0.22);
+    display: inline-block;
     flex-shrink: 0;
   }}
-  .swatch-name {{ font-size: 0.82rem; font-weight: 700; text-transform: capitalize; }}
-  .swatch-code {{ font-size: 0.7rem; color: var(--muted); }}
-  .pct-badge {{
-    background: var(--accent-soft);
-    color: var(--accent);
-    padding: 1px 6px;
+  .leg-name {{ font-weight: 600; text-transform: capitalize; color: var(--text); }}
+  .leg-pct {{ font-size: 0.74rem; font-weight: 700; color: var(--accent); }}
+  .color-badges {{ display: flex; flex-wrap: wrap; gap: 5px; }}
+  .color-badge {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--surface);
+    border: 1px solid var(--border);
     border-radius: 999px;
-    font-size: 0.72rem;
-    margin-left: 3px;
+    padding: 2px 8px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-transform: capitalize;
+    color: var(--text);
   }}
-
   .kv-row {{
     display: flex;
     justify-content: space-between;
@@ -720,8 +770,11 @@ def render_garment_html(
     font-size: 0.86rem;
   }}
   .kv-row:last-child {{ border-bottom: none; }}
-  .kv-row span:first-child {{ color: var(--muted); font-weight: 500; flex-shrink: 0; }}
-  .kv-row span:last-child {{ text-align: right; font-weight: 600; color: var(--text); }}
+  .kv-row > span:first-child {{ color: var(--muted); font-weight: 500; flex-shrink: 0; }}
+  .kv-row > span:last-child {{ text-align: right; font-weight: 600; color: var(--text); }}
+  .kv-row.acc-row {{ align-items: center; }}
+  .kv-row.acc-row > .acc-left {{ text-align: left; flex: 1 1 auto; flex-shrink: 1; min-width: 0; color: var(--text); }}
+  .kv-row.acc-row > .acc-right {{ flex-shrink: 0; display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }}
   .inline-swatch {{ display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }}
   .mini-dot {{
     width: 14px;

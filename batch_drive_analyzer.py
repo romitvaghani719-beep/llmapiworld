@@ -86,6 +86,7 @@ def ensure_html_for_existing_json(folder_path: str, marker: str) -> None:
                     and 'id="imageLightbox"' in head
                     and "API Provider" in head
                     and "Accessories, Makeup &amp; Nails" in head
+                    and "color-legend" in head
                 ):
                     return
         except Exception:
