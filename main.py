@@ -30,6 +30,8 @@ def main():
     parser.add_argument("--share", action="store_true", help="Generate public Gradio link (ideal for Google Colab)")
     parser.add_argument("--auto-batch", type=str, default=None, help="Automatically start batch analysis on this folder while serving the dashboard")
     parser.add_argument("--workers", type=int, default=4, help="Parallel workers when using --auto-batch")
+    parser.add_argument("--order", choices=["forward", "reverse", "random"], default="forward", help="Folder scan order (use 'reverse' on 2nd Colab)")
+    parser.add_argument("--start-from", type=str, default=None, help="Optional folder/number prefix to jump from (natural numeric sort)")
     args = parser.parse_args()
 
     stats = rotator.get_stats()
@@ -49,6 +51,8 @@ def main():
                     skip_existing=True,
                     rotator=rotator,
                     telemetry=shared_telemetry,
+                    scan_order=args.order,
+                    start_from=args.start_from,
                 )
 
             bt = threading.Thread(target=_bg_batch, daemon=True)

@@ -360,7 +360,7 @@ def handle_clear_keys():
     return "🗑️ All keys cleared from pool.", *get_monitor_data()
 
 
-def handle_start_batch(folder_path, workers, source, provider_choice, skip_existing, limit):
+def handle_start_batch(folder_path, workers, source, provider_choice, skip_existing, limit, scan_order="forward", start_from=""):
     global _batch_thread
     if not folder_path or not folder_path.strip():
         return "⚠️ Please enter a target folder path."
@@ -390,6 +390,8 @@ def handle_start_batch(folder_path, workers, source, provider_choice, skip_exist
                     limit=lim,
                     rotator=rotator,
                     telemetry=shared_telemetry,
+                    scan_order=(scan_order or "forward"),
+                    start_from=start_from.strip() if start_from and start_from.strip() else None,
                 )
             except Exception as e:
                 shared_telemetry.log_event("ERROR", "BATCH", "-", "-", "-", f"Batch failed: {e}")
@@ -712,13 +714,23 @@ def create_dashboard() -> gr.Blocks:
                             )
                         batch_skip = gr.Checkbox(value=True, label="Skip folders that already contain garment-analysis.json or photoshoot.json")
                         with gr.Row():
+                            batch_order = gr.Dropdown(
+                                choices=["forward", "reverse", "random"],
+                                value="forward",
+                                label="Multi-Colab Scan Order (use 'reverse' on 2nd Colab)",
+                            )
+                            batch_start_from = gr.Textbox(
+                                placeholder="e.g. 251 (leave blank = auto-skip completed & finish all)",
+                                label="Start From Folder / Number (Optional)",
+                            )
+                        with gr.Row():
                             start_batch_btn = gr.Button("▶️ Start Batch Analysis", variant="primary", size="lg")
                             stop_batch_btn = gr.Button("⏹️ Stop Batch", variant="stop", size="lg")
                         batch_status_md = gr.Markdown("Ready.")
 
                 start_batch_btn.click(
                     fn=handle_start_batch,
-                    inputs=[batch_folder_input, batch_workers, batch_source, batch_provider, batch_skip, batch_limit],
+                    inputs=[batch_folder_input, batch_workers, batch_source, batch_provider, batch_skip, batch_limit, batch_order, batch_start_from],
                     outputs=[batch_status_md],
                 )
                 stop_batch_btn.click(fn=handle_stop_batch, outputs=[batch_status_md])

@@ -3,11 +3,15 @@ import json
 import logging
 import os
 import queue
+import random
+import re
+import socket
 import sys
 import threading
 import time
+import uuid
 from threading import Lock
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from core.html_renderer import render_garment_html
 from core.pack_analyzer import SUPPORTED_IMAGE_EXTS, DrivePackAnalyzer
@@ -45,10 +49,23 @@ logger = logging.getLogger("BatchDriveRunner")
 
 SKIP_MARKER_FILES = ("garment-analysis.json", "photoshoot.json")
 LOCK_FILENAME = ".garment-analysis.lock"
+DRIVE_PROGRESS_FILENAME = ".batch-progress.json"
 LOCK_STALE_SECONDS = 900  # 15 minutes stale TTL for crashed Colab sessions
+INSTANCE_ID = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
 _FOLDER_LOCKS_MUTEX = Lock()
 _ACTIVE_FOLDER_LOCKS: Dict[str, str] = {}
+
+
+def _natural_sort_key(name: str) -> List[Tuple[int, object]]:
+    """Sorts numeric/progressive folder names naturally: 1, 2, 10, 11, 100 (instead of 1, 10, 100, 2)."""
+    parts = re.split(r"(\d+)", str(name))
+    return [(0, int(p)) if p.isdigit() else (1, p.lower()) for p in parts if p]
+
+
+def _is_google_drive_path(path: str) -> bool:
+    low = os.path.abspath(path).replace("\\", "/").lower()
+    return "/content/drive" in low or "googledrive" in low or "/my drive" in low
 
 
 def _canonical_folder(folder_path: str) -> str:
@@ -83,15 +100,21 @@ def is_folder_locked(folder_path: str, stale_seconds: int = LOCK_STALE_SECONDS) 
     return False
 
 
-def acquire_folder_lock(folder_path: str, stale_seconds: int = LOCK_STALE_SECONDS) -> Optional[str]:
+def acquire_folder_lock(
+    folder_path: str,
+    stale_seconds: int = LOCK_STALE_SECONDS,
+    verify_drive: Optional[bool] = None,
+) -> Optional[str]:
     """
     Atomically acquires an exclusive process + Drive filesystem lock (.garment-analysis.lock)
     for folder_path so no two parallel workers or Colab sessions process the same folder concurrently.
+    On Google Drive FUSE paths, performs a short verify-after-write check so simultaneous multi-Colab
+    claims never execute duplicate API calls.
     Returns an owner_token string if acquired, or None if already locked.
     """
     canon = _canonical_folder(folder_path)
     lock_path = os.path.join(folder_path, LOCK_FILENAME)
-    owner_token = f"{threading.current_thread().name}:{os.getpid()}:{time.time():.6f}"
+    owner_token = f"{INSTANCE_ID}:{threading.current_thread().name}:{time.time():.6f}"
 
     with _FOLDER_LOCKS_MUTEX:
         if canon in _ACTIVE_FOLDER_LOCKS:
@@ -117,6 +140,7 @@ def acquire_folder_lock(folder_path: str, stale_seconds: int = LOCK_STALE_SECOND
         try:
             payload = {
                 "owner": owner_token,
+                "instance_id": INSTANCE_ID,
                 "pid": os.getpid(),
                 "thread": threading.current_thread().name,
                 "locked_at": time.time(),
@@ -124,6 +148,11 @@ def acquire_folder_lock(folder_path: str, stale_seconds: int = LOCK_STALE_SECOND
             }
             with os.fdopen(fd, "w", encoding="utf-8") as lf:
                 json.dump(payload, lf)
+                lf.flush()
+                try:
+                    os.fsync(lf.fileno())
+                except OSError:
+                    pass
         except Exception:
             try:
                 os.remove(lock_path)
@@ -132,7 +161,26 @@ def acquire_folder_lock(folder_path: str, stale_seconds: int = LOCK_STALE_SECOND
             return None
 
         _ACTIVE_FOLDER_LOCKS[canon] = owner_token
-        return owner_token
+
+    # Drive FUSE double-verify outside mutex so concurrent VMs resolve sync races cleanly
+    should_verify = _is_google_drive_path(folder_path) if verify_drive is None else bool(verify_drive)
+    if should_verify:
+        time.sleep(random.uniform(0.25, 0.55))
+        try:
+            with open(lock_path, "r", encoding="utf-8") as vf:
+                check_meta = json.load(vf)
+            if not isinstance(check_meta, dict) or check_meta.get("owner") != owner_token:
+                with _FOLDER_LOCKS_MUTEX:
+                    if _ACTIVE_FOLDER_LOCKS.get(canon) == owner_token:
+                        _ACTIVE_FOLDER_LOCKS.pop(canon, None)
+                return None
+        except Exception:
+            with _FOLDER_LOCKS_MUTEX:
+                if _ACTIVE_FOLDER_LOCKS.get(canon) == owner_token:
+                    _ACTIVE_FOLDER_LOCKS.pop(canon, None)
+            return None
+
+    return owner_token
 
 
 def release_folder_lock(folder_path: str, owner_token: Optional[str]) -> None:
@@ -242,14 +290,19 @@ class BatchRunTracker:
         self,
         checkpoint_path: str = "data/batch_progress.json",
         telemetry: Optional[LiveTelemetry] = None,
+        drive_checkpoint_path: Optional[str] = None,
+        scan_order: str = "forward",
     ):
         self.checkpoint_path = checkpoint_path
+        self.drive_checkpoint_path = drive_checkpoint_path
+        self.scan_order = scan_order
         self.telemetry = telemetry or shared_telemetry
         self._lock = Lock()
         self.discovered = 0
         self.processed = 0
         self.skipped = 0
         self.failed = 0
+        self.last_completed_pack = ""
         self.start_time = time.time()
 
     def record_discovered(self, count: int = 1) -> None:
@@ -257,24 +310,41 @@ class BatchRunTracker:
             self.discovered += count
             self.telemetry.update_batch_state(discovered=self.discovered, total=self.discovered)
 
-    def save_checkpoint(self, last_folder: str, status: str, details: str = "") -> None:
+    def save_checkpoint(self, last_folder: str, status: str, details: str = "", force_drive_sync: bool = False) -> None:
         with self._lock:
+            pack_base = os.path.basename(os.path.normpath(last_folder)) if last_folder else ""
+            if status in ("success", "skipped") and pack_base:
+                self.last_completed_pack = pack_base
+            data = {
+                "instance_id": INSTANCE_ID,
+                "scan_order": self.scan_order,
+                "discovered": self.discovered,
+                "processed": self.processed,
+                "skipped": self.skipped,
+                "failed": self.failed,
+                "last_completed_pack": self.last_completed_pack,
+                "last_folder": last_folder,
+                "last_status": status,
+                "last_details": details,
+                "last_updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "last_updated_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
             try:
                 os.makedirs(os.path.dirname(self.checkpoint_path) or ".", exist_ok=True)
-                data = {
-                    "discovered": self.discovered,
-                    "processed": self.processed,
-                    "skipped": self.skipped,
-                    "failed": self.failed,
-                    "last_folder": last_folder,
-                    "last_status": status,
-                    "last_details": details,
-                    "last_updated": time.strftime("%Y-%m-%d %H:%M:%S"),
-                }
                 with open(self.checkpoint_path, "w", encoding="utf-8") as f:
                     json.dump(data, f, indent=2)
             except Exception as e:
                 logger.error(f"Failed to write checkpoint: {e}")
+
+            if self.drive_checkpoint_path and (
+                force_drive_sync or status in ("success", "failed") or (self.skipped % 10 == 0)
+            ):
+                try:
+                    with open(self.drive_checkpoint_path, "w", encoding="utf-8") as df:
+                        json.dump(data, df, indent=2)
+                except Exception as e:
+                    logger.debug(f"Failed to write Drive checkpoint: {e}")
+
             self.telemetry.update_batch_state(
                 total=self.discovered,
                 discovered=self.discovered,
@@ -291,12 +361,12 @@ class BatchRunTracker:
     def record_success(self, folder: str, key_info: str) -> None:
         with self._lock:
             self.processed += 1
-        self.save_checkpoint(folder, "success", key_info)
+        self.save_checkpoint(folder, "success", key_info, force_drive_sync=True)
 
     def record_failure(self, folder: str, error_msg: str) -> None:
         with self._lock:
             self.failed += 1
-        self.save_checkpoint(folder, "failed", error_msg)
+        self.save_checkpoint(folder, "failed", error_msg, force_drive_sync=True)
 
     def print_progress(self, current_name: str, status_icon: str, extra: str = "", folder_link: str = "") -> None:
         with self._lock:
@@ -404,6 +474,44 @@ def process_single_pack(
         release_folder_lock(folder_path, lock_token)
 
 
+def _iter_folders_ordered(root_folder: str, scan_order: str = "forward") -> Iterator[Tuple[str, List[str]]]:
+    """
+    Iterates (dirpath, filenames) across root_folder using natural numeric sorting
+    so folders like 1, 2, ..., 10, 11, ..., 100 are traversed in true progressive order.
+    Supports 'forward' (1..N), 'reverse' (N..1 for 2nd parallel Colab), and 'random'.
+    """
+    order = (scan_order or "forward").strip().lower()
+    stack: List[str] = [root_folder]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(os.listdir(current), key=_natural_sort_key)
+        except OSError:
+            continue
+
+        subdirs: List[str] = []
+        filenames: List[str] = []
+        for entry in entries:
+            if entry.startswith("."):
+                continue
+            full = os.path.join(current, entry)
+            if os.path.isdir(full):
+                subdirs.append(full)
+            elif os.path.isfile(full):
+                filenames.append(entry)
+
+        yield current, filenames
+
+        if subdirs:
+            if order == "reverse":
+                subdirs.reverse()
+            elif order == "random":
+                random.shuffle(subdirs)
+            # LIFO stack pops from end, so push in reverse of desired visit order
+            for child in reversed(subdirs):
+                stack.append(child)
+
+
 def run_batch(
     root_folder: str,
     workers: int = 4,
@@ -413,11 +521,13 @@ def run_batch(
     limit: Optional[int] = None,
     rotator: Optional[MultiKeyRotator] = None,
     telemetry: Optional[LiveTelemetry] = None,
+    scan_order: str = "forward",
+    start_from: Optional[str] = None,
 ) -> Dict[str, int]:
     """
     Streaming producer-consumer batch analyzer:
-    Walks Drive folders and immediately dispatches each garment pack to workers
-    without waiting for the full directory scan to finish.
+    Walks Drive folders in natural numeric order and immediately dispatches each
+    remaining garment pack to workers while coordinating via Drive .garment-analysis.lock.
     """
     if not os.path.exists(root_folder):
         raise FileNotFoundError(f"Target root folder does not exist: {root_folder}")
@@ -425,17 +535,41 @@ def run_batch(
     tel = telemetry or shared_telemetry
     rot = rotator or MultiKeyRotator(storage_path="data/keys.json", telemetry=tel)
     stats = rot.get_stats()
+    order_clean = (scan_order or "forward").strip().lower()
+    if order_clean not in ("forward", "reverse", "random"):
+        order_clean = "forward"
+
+    drive_chk_path = os.path.join(root_folder, DRIVE_PROGRESS_FILENAME)
+    prev_resume_info = None
+    if os.path.isfile(drive_chk_path):
+        try:
+            with open(drive_chk_path, "r", encoding="utf-8") as rf:
+                prev_resume_info = json.load(rf)
+        except Exception:
+            prev_resume_info = None
 
     print("=" * 80, flush=True)
     print(" HERMES-FREELLM HIGH-CONCURRENCY GOOGLE DRIVE BATCH RUNNER", flush=True)
     print(f" Target Path:       {root_folder}", flush=True)
-    print(f" Parallel Workers:  {workers}", flush=True)
+    print(f" Instance ID:       {INSTANCE_ID}", flush=True)
+    print(f" Parallel Workers:  {workers} | Scan Order: {order_clean}" + (f" | Start From: {start_from}" if start_from else ""), flush=True)
     print(f" Key Pool:          {stats['total_keys']} Total ({stats['active_keys']} Active)", flush=True)
     print(f" Inferred Brand:    {custom_source or infer_brand_source(root_folder)}", flush=True)
-    print(" Skip Markers:      garment-analysis.json, photoshoot.json", flush=True)
+    print(" Skip Markers:      garment-analysis.json, photoshoot.json | Lock: .garment-analysis.lock", flush=True)
+    if isinstance(prev_resume_info, dict) and prev_resume_info.get("last_completed_pack"):
+        print(
+            f" Previous Resume:   Last finished '{prev_resume_info.get('last_completed_pack')}' "
+            f"(prev done={prev_resume_info.get('processed', 0)}, skip={prev_resume_info.get('skipped', 0)})",
+            flush=True,
+        )
     print("=" * 80, flush=True)
 
-    tracker = BatchRunTracker(checkpoint_path="data/batch_progress.json", telemetry=tel)
+    tracker = BatchRunTracker(
+        checkpoint_path="data/batch_progress.json",
+        telemetry=tel,
+        drive_checkpoint_path=drive_chk_path,
+        scan_order=order_clean,
+    )
     tel.update_batch_state(
         running=True,
         scanning=True,
@@ -479,21 +613,25 @@ def run_batch(
         t.start()
         worker_threads.append(t)
 
-    print(f"🔍 Streaming scan started on: {root_folder} (workers start immediately as folders appear!)", flush=True)
+    start_key = _natural_sort_key(start_from.strip()) if start_from and start_from.strip() else None
+    print(f"🔍 Streaming scan started ({order_clean}) on: {root_folder}", flush=True)
     queued_count = 0
     try:
-        for dirpath, dirnames, filenames in os.walk(root_folder):
+        for dirpath, filenames in _iter_folders_ordered(root_folder, scan_order=order_clean):
             if tel.batch_state.get("stop_requested"):
                 print("⏹️ Stop requested — halting directory scan.", flush=True)
                 break
-
-            # Sort subfolders deterministically and ignore hidden dirs
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
 
             image_count = sum(1 for f in filenames if os.path.splitext(f)[1].lower() in SUPPORTED_IMAGE_EXTS)
             if image_count >= 1:
                 tracker.record_discovered(1)
                 pack_name = os.path.basename(os.path.normpath(dirpath))
+
+                if start_key is not None and _natural_sort_key(pack_name) < start_key:
+                    tracker.record_skip(dirpath, f"Before start_from ({start_from})")
+                    if tracker.skipped <= 3 or tracker.skipped % 25 == 0:
+                        tracker.print_progress(pack_name, "⏩ SKIP", f"Before start_from ({start_from})")
+                    continue
 
                 if skip_existing and any(m in filenames for m in SKIP_MARKER_FILES):
                     existing_marker = check_existing_analysis(dirpath)
@@ -508,7 +646,7 @@ def run_batch(
                 if is_folder_locked(dirpath):
                     tracker.record_skip(dirpath, "Locked by another active worker")
                     tel.log_event("LOCKED", pack_name, "-", "-", "-", "Skipped (locked by another worker)")
-                    tracker.print_progress(pack_name, "🔒 LOCKED", "Locked by another worker")
+                    tracker.print_progress(pack_name, "🔒 LOCKED", "Locked by another Colab/worker")
                     continue
 
                 queued_count += 1
@@ -524,7 +662,7 @@ def run_batch(
                     break
 
         tel.update_batch_state(scanning=False)
-        print(f"🔍 Scan complete! Total garment packs discovered: {queued_count}", flush=True)
+        print(f"🔍 Scan complete! Pending packs dispatched: {queued_count}", flush=True)
 
         # Wait for all queued tasks to finish
         work_queue.join()
@@ -533,6 +671,7 @@ def run_batch(
             work_queue.put(None)
         for t in worker_threads:
             t.join(timeout=5.0)
+        tracker.save_checkpoint(tracker.last_completed_pack or root_folder, "finished", f"queued={queued_count}", force_drive_sync=True)
         tel.update_batch_state(running=False, scanning=False)
 
     print("\n" + "=" * 80, flush=True)
@@ -547,7 +686,7 @@ def run_batch(
         f"({final_stats['exhausted_keys']} Exhausted)",
         flush=True,
     )
-    print(" Progress saved to:      data/batch_progress.json", flush=True)
+    print(f" Progress saved to:      data/batch_progress.json & {drive_chk_path}", flush=True)
     print("=" * 80, flush=True)
     return {
         "total": tracker.discovered,
@@ -570,6 +709,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--no-skip", action="store_true", help="Re-analyze even if garment-analysis.json or photoshoot.json exists")
     parser.add_argument("--limit", type=int, default=None, help="Optional limit of packs to process")
+    parser.add_argument("--order", choices=["forward", "reverse", "random"], default="forward", help="Traversal order across parallel Colabs")
+    parser.add_argument("--start-from", type=str, default=None, help="Optional folder/number prefix to jump to (natural numeric sort)")
     args = parser.parse_args()
 
     run_batch(
@@ -579,4 +720,6 @@ if __name__ == "__main__":
         custom_source=args.source,
         preferred_provider=args.provider,
         limit=args.limit,
+        scan_order=args.order,
+        start_from=args.start_from,
     )
