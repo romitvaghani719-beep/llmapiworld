@@ -718,7 +718,7 @@ def render_garment_html(
   </header>
 
   <div class="workspace">
-    <!-- LEFT STICKY IMAGE & COLOR REFERENCE -->
+    <!-- LEFT STICKY IMAGE REFERENCE -->
     <aside class="left-col">
       <div class="card">
         <div class="card-title">Garment Reference <span class="muted">{_esc(len(shot_srcs))} photos</span></div>
@@ -727,12 +727,6 @@ def render_garment_html(
           <div id="mainRefCaption" class="photo-caption">{_esc(main_pic)} &bull; Main Reference</div>
         </div>
         <div class="thumbs-grid">{thumbs_html}</div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">Color Breakdown</div>
-        {garment_colors_html}
-        {best_outfit_html}
       </div>
     </aside>
 
@@ -746,19 +740,13 @@ def render_garment_html(
 
       <!-- TAB 1: UNIFIED OVERVIEW + ACCESSORIES & BEAUTY -->
       <section id="tab-overview" class="tab-pane active">
-        <div class="kpi-grid">
-          <div class="kpi"><div class="kpi-lbl">Category</div><div class="kpi-val">{_esc(garment.get('category'))}</div></div>
-          <div class="kpi"><div class="kpi-lbl">Fabric</div><div class="kpi-val">{_esc(garment.get('fabric'))}</div></div>
-          <div class="kpi"><div class="kpi-lbl">Occasion</div><div class="kpi-val">{_esc(garment.get('occasion'))}</div></div>
-          <div class="kpi"><div class="kpi-lbl">Work Level</div><div class="kpi-val">{_esc(garment.get('work_level'))}</div></div>
-        </div>
-
         <div class="grid-2">
           <div class="card">
             <div class="card-title">Garment Summary</div>
             <div class="kv-row"><span>Name</span><span>{_esc(garment.get('name'))}</span></div>
-            <div class="kv-row"><span>Family</span><span>{_esc(garment.get('category_family'))}</span></div>
-            <div class="kv-row"><span>Pattern</span><span>{_esc(garment.get('design_pattern'))}</span></div>
+            <div class="kv-row"><span>Category / Family</span><span>{_esc(garment.get('category'))} / {_esc(garment.get('category_family'))}</span></div>
+            <div class="kv-row"><span>Fabric / Occasion</span><span>{_esc(garment.get('fabric'))} &bull; {_esc(garment.get('occasion'))}</span></div>
+            <div class="kv-row"><span>Pattern / Work Level</span><span>{_esc(garment.get('design_pattern'))} &bull; {_esc(garment.get('work_level'))}</span></div>
             <div class="kv-row"><span>Shown As</span><span>{_esc(garment.get('upload_shows'))}</span></div>
             <div class="note-box">{_esc(garment.get('design_description'))}</div>
             <div class="section-sub">Work &amp; Details</div>
@@ -767,7 +755,9 @@ def render_garment_html(
           </div>
 
           <div class="card">
-            <div class="card-title">Garment Layers &amp; Background</div>
+            <div class="card-title">Garment Colors, Layers &amp; Background</div>
+            {garment_colors_html}
+            {best_outfit_html}
             {upper_html}
             {lower_html}
             {bg_colors_html}
