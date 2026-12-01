@@ -73,10 +73,9 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "display_name": "Groq",
         "base_url": "https://api.groq.com/openai/v1",
         "vision_models": [
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "meta-llama/llama-4-maverick-17b-128e-instruct",
+            "qwen/qwen3.8-27b",
         ],
-        "text_models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+        "text_models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
         "supports_vision": True,
         "rpm_limit": 25,
         "rpd_limit": 1000,
@@ -279,6 +278,10 @@ VISION_NAME_KEYWORDS = (
     "pixtral",
     "qwen2.5-vl",
     "qwen3-vl",
+    "qwen3.8",
+    "qwen3.6",
+    "qwen3.5",
+    "muse-spark",
     "omni",
     "multimodal",
 )
@@ -882,18 +885,40 @@ class MultiKeyRotator:
 
     @staticmethod
     def _normalize_messages_for_provider(provider: str, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Ensures message format matches provider constraints (e.g. Cloudflare system/assistant strings)."""
-        if provider != "cloudflare":
-            return messages
-        normalized = []
-        for m in messages:
-            content = m.get("content")
-            if m.get("role") != "user" and isinstance(content, list):
-                text_parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
-                normalized.append({**m, "content": "\n".join(text_parts)})
-            else:
-                normalized.append(m)
-        return normalized
+        """Ensures message format matches provider constraints (Cloudflare text roles, Groq max-3-images cap)."""
+        if provider == "cloudflare":
+            normalized = []
+            for m in messages:
+                content = m.get("content")
+                if m.get("role") != "user" and isinstance(content, list):
+                    text_parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+                    normalized.append({**m, "content": "\n".join(text_parts)})
+                else:
+                    normalized.append(m)
+            return normalized
+
+        if provider == "groq":
+            # Groq qwen/qwen3.8-27b caps at max 3 images per request; downsample image parts evenly
+            normalized = []
+            for m in messages:
+                content = m.get("content")
+                if isinstance(content, list):
+                    img_indices = [idx for idx, p in enumerate(content) if isinstance(p, dict) and p.get("type") == "image_url"]
+                    if len(img_indices) > 3:
+                        step = (len(img_indices) - 1) / 2.0
+                        keep_imgs = {img_indices[round(i * step)] for i in range(3)}
+                        new_content = [
+                            p for idx, p in enumerate(content)
+                            if not (isinstance(p, dict) and p.get("type") == "image_url") or idx in keep_imgs
+                        ]
+                        normalized.append({**m, "content": new_content})
+                    else:
+                        normalized.append(m)
+                else:
+                    normalized.append(m)
+            return normalized
+
+        return messages
 
     def execute_chat_completion(
         self,

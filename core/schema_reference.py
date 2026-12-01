@@ -360,11 +360,29 @@ def normalize_pack_schema(
         },
     }
 
+    dict_sections = {"garment", "background", "accessories", "makeup", "nails", "model"}
     for k in ORDERED_TOP_KEYS:
         if k in ("shots", "_meta"):
             continue
         val = parsed.get(k)
-        ordered[k] = val if val is not None else defaults.get(k)
+        if k in dict_sections:
+            ordered[k] = val if isinstance(val, dict) else defaults[k]
+        else:
+            ordered[k] = val if val is not None else defaults.get(k)
+
+    # Ensure nested section dicts remain dicts even on loose model outputs
+    if not isinstance(ordered["accessories"].get("summary"), dict):
+        raw_sum = ordered["accessories"].get("summary")
+        ordered["accessories"]["summary"] = {
+            "weight": None,
+            "style": str(raw_sum) if isinstance(raw_sum, str) else None,
+            "look": None,
+            "metal": None,
+        }
+    if not isinstance(ordered["garment"].get("work"), list):
+        ordered["garment"]["work"] = []
+    if not isinstance(ordered["model"].get("suggested_poses"), list):
+        ordered["model"]["suggested_poses"] = []
 
     # Ensure id/pack_id/source accuracy
     ordered["id"] = pack_id

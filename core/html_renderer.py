@@ -38,6 +38,14 @@ def _esc(val: Any) -> str:
     return html.escape(str(val))
 
 
+def _as_dict(val: Any) -> Dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
+def _as_list(val: Any) -> List[Any]:
+    return val if isinstance(val, list) else []
+
+
 def _render_color_bar_and_swatches(colors: Optional[List[Dict[str, Any]]], title: str = "") -> str:
     if not colors or not isinstance(colors, list):
         return ""
@@ -215,14 +223,14 @@ def render_garment_html(
     image_ratio = _esc(data.get("image_ratio", "-"))
     mood = _esc(data.get("fashion_mood", "-"))
 
-    garment = data.get("garment") or {}
-    background = data.get("background") or {}
-    accessories = data.get("accessories") or {}
-    makeup = data.get("makeup") or {}
-    nails = data.get("nails") or {}
-    model_info = data.get("model") or {}
-    shots = data.get("shots") or []
-    meta = data.get("_meta") or {}
+    garment = _as_dict(data.get("garment"))
+    background = _as_dict(data.get("background"))
+    accessories = _as_dict(data.get("accessories"))
+    makeup = _as_dict(data.get("makeup"))
+    nails = _as_dict(data.get("nails"))
+    model_info = _as_dict(data.get("model"))
+    shots = _as_list(data.get("shots"))
+    meta = _as_dict(data.get("_meta"))
 
     drive_link_html = (
         f"<a class='drive-btn' href='{html.escape(drive_url)}' target='_blank' rel='noopener'>Open Google Drive Folder &nearr;</a>"
@@ -303,26 +311,27 @@ def render_garment_html(
 
     # Colors
     garment_colors_html = _render_color_bar_and_swatches(garment.get("colors"), "Main Garment Colors")
-    upper = garment.get("upper_garment") or {}
-    lower = garment.get("lower_garment") or {}
-    upper_html = _render_color_bar_and_swatches(upper.get("colors"), f"Upper: {upper.get('name', 'Top')}") if isinstance(upper, dict) and upper.get("colors") else ""
-    lower_html = _render_color_bar_and_swatches(lower.get("colors"), f"Lower: {lower.get('name', 'Bottom')}") if isinstance(lower, dict) and lower.get("colors") else ""
+    upper = _as_dict(garment.get("upper_garment"))
+    lower = _as_dict(garment.get("lower_garment"))
+    upper_html = _render_color_bar_and_swatches(upper.get("colors"), f"Upper: {upper.get('name', 'Top')}") if upper.get("colors") else ""
+    lower_html = _render_color_bar_and_swatches(lower.get("colors"), f"Lower: {lower.get('name', 'Bottom')}") if lower.get("colors") else ""
     best_outfit_html = _render_color_bar_and_swatches(garment.get("best_outfit_colors"), "Best Pairing Colors")
 
     # Work badges
-    work_badges = "".join(f"<span class='pill'>{_esc(w)}</span>" for w in (garment.get("work") or [])) or "<span class='muted'>None</span>"
+    work_list = _as_list(garment.get("work"))
+    work_badges = "".join(f"<span class='pill'>{_esc(w)}</span>" for w in work_list) or "<span class='muted'>None</span>"
 
     # Background
     bg_colors_html = _render_color_bar_and_swatches(background.get("colors"), "Background Colors")
     bg_obj_chips = []
-    for obj in background.get("objects") or []:
+    for obj in _as_list(background.get("objects")):
         if isinstance(obj, dict):
             bg_obj_chips.append(
                 f"<div class='mini-card'>{_render_color_bar_and_swatches(obj.get('colors'), obj.get('name', 'Object'))}</div>"
             )
 
     # Accessories (single-row layout: title + details on left, color swatch in the same row on right)
-    acc_summary = accessories.get("summary") or {}
+    acc_summary = _as_dict(accessories.get("summary"))
     acc_rows = []
     for key in ("necklace", "earrings", "maang_tikka", "veni", "glasses", "purse", "belt", "watch", "bangles", "bracelet", "ring", "footwear"):
         item = accessories.get(key)
@@ -367,12 +376,12 @@ def render_garment_html(
 
     # Model & Poses
     poses_html = "".join(
-        f"<div class='pose-item'>{_esc(p)}</div>" for p in (model_info.get("suggested_poses") or [])
+        f"<div class='pose-item'>{_esc(p)}</div>" for p in _as_list(model_info.get("suggested_poses"))
     ) or "<div class='muted'>None</div>"
 
-    pics_used = meta.get("pictures_used") or {}
+    pics_used = _as_dict(meta.get("pictures_used"))
     pics_used_rows = "".join(
-        f"<div class='kv-row'><span>{_esc(k.title())}</span><span>{_esc(', '.join(v) if isinstance(v, list) else v)}</span></div>"
+        f"<div class='kv-row'><span>{_esc(k.title())}</span><span>{_esc(', '.join(str(x) for x in v) if isinstance(v, list) else v)}</span></div>"
         for k, v in pics_used.items()
     )
 
