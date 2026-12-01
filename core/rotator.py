@@ -241,6 +241,76 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
+    "nvidia": {
+        "display_name": "NVIDIA NIM",
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "vision_models": [
+            "meta/llama-3.2-90b-vision-instruct",
+            "meta/llama-3.2-11b-vision-instruct",
+            "nvidia/nemotron-nano-12b-v2-vl",
+        ],
+        "text_models": ["meta/llama-3.3-70b-instruct", "qwen/qwen2.5-coder-32b-instruct"],
+        "supports_vision": True,
+        "rpm_limit": 35,
+        "rpd_limit": 1000,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "orcarouter": {
+        "display_name": "OrcaRouter",
+        "base_url": "https://api.orcarouter.ai/v1",
+        "vision_models": ["orcarouter/free"],
+        "text_models": ["orcarouter/free"],
+        "supports_vision": True,
+        "rpm_limit": 15,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "routeway": {
+        "display_name": "Routeway",
+        "base_url": "https://api.routeway.ai/v1",
+        "vision_models": ["qwen/qwen2.5-vl-72b-instruct:free", "google/gemma-3-27b-it:free"],
+        "text_models": ["meta-llama/llama-3.3-70b-instruct:free"],
+        "supports_vision": True,
+        "rpm_limit": 5,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 65,
+        "cooldown_daily_seconds": 86400,
+    },
+    "navy": {
+        "display_name": "NavyAI",
+        "base_url": "https://api.navy/v1",
+        "vision_models": ["gemini-2.5-flash", "gpt-4o-mini"],
+        "text_models": ["deepseek-chat", "gpt-4o-mini"],
+        "supports_vision": True,
+        "rpm_limit": 18,
+        "rpd_limit": 250,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "llm7": {
+        "display_name": "LLM7.io",
+        "base_url": "https://api.llm7.io/v1",
+        "vision_models": ["glm-4.6v-flash"],
+        "text_models": ["deepseek-v3", "gpt-oss-120b"],
+        "supports_vision": True,
+        "rpm_limit": 10,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "zhipu": {
+        "display_name": "Z.ai / Zhipu",
+        "base_url": "https://api.z.ai/api/paas/v4",
+        "vision_models": ["glm-4.6v-flash", "glm-4v-flash"],
+        "text_models": ["glm-4.7-flash", "glm-4-flash"],
+        "supports_vision": True,
+        "rpm_limit": 15,
+        "rpd_limit": 300,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
 }
 
 # Context URL hints -> provider name
@@ -259,6 +329,14 @@ URL_PROVIDER_HINTS = {
     "cerebras.ai": "cerebras",
     "mistral.ai": "mistral",
     "together.xyz": "together",
+    "integrate.api.nvidia.com": "nvidia",
+    "build.nvidia.com": "nvidia",
+    "orcarouter.ai": "orcarouter",
+    "routeway.ai": "routeway",
+    "api.navy": "navy",
+    "llm7.io": "llm7",
+    "z.ai": "zhipu",
+    "bigmodel.cn": "zhipu",
 }
 
 VISION_NAME_KEYWORDS = (
@@ -281,6 +359,9 @@ VISION_NAME_KEYWORDS = (
     "qwen3.8",
     "qwen3.6",
     "qwen3.5",
+    "glm-4.6v",
+    "glm-4v",
+    "neva",
     "muse-spark",
     "omni",
     "multimodal",
@@ -500,6 +581,10 @@ class MultiKeyRotator:
         k = key.strip()
         if k.startswith("AIza"):
             return "gemini"
+        if k.startswith("nvapi-"):
+            return "nvidia"
+        if k.startswith("sk-orca-"):
+            return "orcarouter"
         if k.startswith("gsk_"):
             return "groq"
         if k.startswith("sk-or-"):
@@ -527,7 +612,7 @@ class MultiKeyRotator:
             return False
         if t.startswith(("http://", "https://", "curl", "-", "{", "}", "[", "]", "#")):
             return False
-        known_prefixes = ("AIza", "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-")
+        known_prefixes = ("AIza", "nvapi-", "sk-orca-", "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-")
         if t.startswith(known_prefixes):
             return True
         # account_id:token format
