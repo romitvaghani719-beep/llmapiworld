@@ -2,17 +2,18 @@ import argparse
 import json
 import logging
 import os
+import queue
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from core.pack_analyzer import SUPPORTED_IMAGE_EXTS, DrivePackAnalyzer
 from core.rotator import MultiKeyRotator
 from core.telemetry import LiveTelemetry, shared_telemetry
 
-# Configure logger
+# Configure logger with immediate flush
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -23,35 +24,47 @@ logging.basicConfig(
 )
 logger = logging.getLogger("BatchDriveRunner")
 
+SKIP_MARKER_FILES = ("garment-analysis.json", "photoshoot.json")
+
 
 def infer_brand_source(path: str) -> str:
     p = path.lower()
     for brand in ("fashionnova", "libas", "vastralook", "sudathi", "myntra", "ajio", "zara", "shein", "meesho"):
         if brand in p:
             return "Vastralook Saree" if brand == "vastralook" else brand
-    # Fallback to parent folder name if available
     parent = os.path.basename(os.path.dirname(os.path.normpath(path)))
     return parent or "garment_store"
 
 
-def find_all_garment_packs(root_dir: str) -> list:
+def get_google_drive_folder_url(folder_path: str) -> str:
     """
-    Recursively scans root_dir and discovers all directories that contain garment images.
-    Supports 1,000+ nested or flat folders.
+    Attempts to read Google Drive's FUSE extended attribute 'user.drive.id' in Colab
+    to return a direct clickable https://drive.google.com/drive/folders/<ID> URL.
     """
-    logger.info(f"Scanning for garment pack folders in: {root_dir}")
-    discovered_packs = []
+    try:
+        if hasattr(os, "getxattr"):
+            raw = os.getxattr(folder_path, "user.drive.id")
+            drive_id = raw.decode("utf-8", errors="ignore").strip()
+            if drive_id:
+                return f"https://drive.google.com/drive/folders/{drive_id}"
+    except Exception:
+        pass
+    return ""
 
-    for dirpath, _, filenames in os.walk(root_dir):
-        if any(part.startswith(".") for part in dirpath.split(os.sep)):
+
+def check_existing_analysis(folder_path: str) -> Optional[str]:
+    """
+    Returns the existing analysis marker filename ('photoshoot.json' or
+    'garment-analysis.json') if present and non-empty, else None.
+    """
+    for marker in SKIP_MARKER_FILES:
+        candidate = os.path.join(folder_path, marker)
+        try:
+            if os.path.isfile(candidate) and os.path.getsize(candidate) > 50:
+                return marker
+        except OSError:
             continue
-
-        image_count = sum(1 for f in filenames if os.path.splitext(f)[1].lower() in SUPPORTED_IMAGE_EXTS)
-        if image_count >= 1:
-            discovered_packs.append((dirpath, image_count))
-
-    discovered_packs.sort(key=lambda x: x[0])
-    return discovered_packs
+    return None
 
 
 class BatchRunTracker:
@@ -63,18 +76,23 @@ class BatchRunTracker:
         self.checkpoint_path = checkpoint_path
         self.telemetry = telemetry or shared_telemetry
         self._lock = Lock()
+        self.discovered = 0
         self.processed = 0
         self.skipped = 0
         self.failed = 0
-        self.total = 0
         self.start_time = time.time()
+
+    def record_discovered(self, count: int = 1) -> None:
+        with self._lock:
+            self.discovered += count
+            self.telemetry.update_batch_state(discovered=self.discovered, total=self.discovered)
 
     def save_checkpoint(self, last_folder: str, status: str, details: str = "") -> None:
         with self._lock:
             try:
                 os.makedirs(os.path.dirname(self.checkpoint_path) or ".", exist_ok=True)
                 data = {
-                    "total": self.total,
+                    "discovered": self.discovered,
                     "processed": self.processed,
                     "skipped": self.skipped,
                     "failed": self.failed,
@@ -88,16 +106,17 @@ class BatchRunTracker:
             except Exception as e:
                 logger.error(f"Failed to write checkpoint: {e}")
             self.telemetry.update_batch_state(
-                total=self.total,
+                total=self.discovered,
+                discovered=self.discovered,
                 processed=self.processed,
                 skipped=self.skipped,
                 failed=self.failed,
             )
 
-    def record_skip(self, folder: str) -> None:
+    def record_skip(self, folder: str, reason: str) -> None:
         with self._lock:
             self.skipped += 1
-        self.save_checkpoint(folder, "skipped")
+        self.save_checkpoint(folder, "skipped", reason)
 
     def record_success(self, folder: str, key_info: str) -> None:
         with self._lock:
@@ -109,24 +128,29 @@ class BatchRunTracker:
             self.failed += 1
         self.save_checkpoint(folder, "failed", error_msg)
 
-    def print_progress(self, current_name: str, status_icon: str, extra: str = "") -> None:
+    def print_progress(self, current_name: str, status_icon: str, extra: str = "", folder_link: str = "") -> None:
         with self._lock:
             done = self.processed + self.skipped + self.failed
-            pct = (done / self.total * 100) if self.total else 0
+            total = max(self.discovered, done)
+            pct = (done / total * 100) if total else 0
             elapsed = time.time() - self.start_time
-            rate = done / elapsed if elapsed > 0 else 0
-            eta_sec = int((self.total - done) / rate) if rate > 0 else 0
-            eta_min = eta_sec // 60
+            rate = (self.processed + self.failed) / elapsed if elapsed > 0 else 0
+            remaining = max(0, total - done)
+            eta_min = int((remaining / rate) / 60) if rate > 0 else 0
 
-            print(
-                f"[{done}/{self.total}] ({pct:.1f}%) {status_icon} '{current_name}' | "
-                f"done={self.processed} | skip={self.skipped} | fail={self.failed} | "
-                f"ETA: ~{eta_min}m | {extra}"
+            line = (
+                f"[{done}/{total} | {pct:.1f}%] {status_icon} {current_name} | "
+                f"done={self.processed} skip={self.skipped} fail={self.failed} | "
+                f"ETA~{eta_min}m | {extra}"
             )
+            print(line, flush=True)
+            if folder_link:
+                print(f"   -> Open: {folder_link}", flush=True)
 
 
 def process_single_pack(
     folder_path: str,
+    img_count: int,
     analyzer: DrivePackAnalyzer,
     tracker: BatchRunTracker,
     skip_existing: bool,
@@ -134,21 +158,22 @@ def process_single_pack(
     preferred_provider: Optional[str] = None,
 ):
     if tracker.telemetry.batch_state.get("stop_requested"):
-        return {"folder": folder_path, "status": "stopped"}
+        return
 
     pack_name = os.path.basename(os.path.normpath(folder_path))
-    out_json = os.path.join(folder_path, "garment-analysis.json")
 
-    if skip_existing and os.path.exists(out_json):
-        try:
-            if os.path.getsize(out_json) > 100:
-                tracker.record_skip(folder_path)
-                tracker.print_progress(pack_name, "SKIP", "Already analyzed")
-                return {"folder": folder_path, "status": "skipped"}
-        except OSError:
-            pass
+    if skip_existing:
+        existing_marker = check_existing_analysis(folder_path)
+        if existing_marker:
+            tracker.record_skip(folder_path, f"Already has {existing_marker}")
+            tracker.telemetry.log_event(
+                "SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})"
+            )
+            tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")
+            return
 
     brand = custom_source or infer_brand_source(folder_path)
+    print(f"🚀 START analyzing '{pack_name}' ({img_count} images) | Brand: {brand}", flush=True)
 
     try:
         t0 = time.time()
@@ -161,17 +186,36 @@ def process_single_pack(
         )
         elapsed = time.time() - t0
         k = result["key_used"]
-        key_str = f"[{k['provider'].upper()}:{k['masked_key']}]"
+        provider_name = k["provider"].upper()
+        masked_key = k["masked_key"]
+        model_used = result["model_used"]
+        saved_path = result.get("saved_file_path") or os.path.join(folder_path, "garment-analysis.json")
+        drive_url = get_google_drive_folder_url(folder_path)
+        link_display = drive_url or saved_path
 
-        tracker.record_success(folder_path, key_str)
-        tracker.print_progress(pack_name, "OK", f"{elapsed:.1f}s | {key_str}")
-        return {"folder": folder_path, "status": "success", "key": key_str}
+        tracker.record_success(folder_path, f"[{provider_name}:{masked_key}]")
+        tracker.telemetry.record_completed_pack(
+            pack_id=pack_name,
+            folder_path=folder_path,
+            json_path=saved_path,
+            drive_url=drive_url,
+            provider=provider_name,
+            masked_key=masked_key,
+            model=model_used,
+            images_count=result["total_images"],
+            elapsed_sec=elapsed,
+        )
+        tracker.print_progress(
+            pack_name,
+            "✅ DONE",
+            f"{elapsed:.1f}s | {result['total_images']} imgs | [{provider_name}:{masked_key}] | {model_used}",
+            folder_link=link_display,
+        )
 
     except Exception as e:
-        err = str(e)[:120]
+        err = str(e)[:140]
         tracker.record_failure(folder_path, err)
-        tracker.print_progress(pack_name, "FAIL", f"Error: {err}")
-        return {"folder": folder_path, "status": "failed", "error": str(e)}
+        tracker.print_progress(pack_name, "❌ FAIL", f"Error: {err}")
 
 
 def run_batch(
@@ -184,6 +228,11 @@ def run_batch(
     rotator: Optional[MultiKeyRotator] = None,
     telemetry: Optional[LiveTelemetry] = None,
 ) -> Dict[str, int]:
+    """
+    Streaming producer-consumer batch analyzer:
+    Walks Drive folders and immediately dispatches each garment pack to workers
+    without waiting for the full directory scan to finish.
+    """
     if not os.path.exists(root_folder):
         raise FileNotFoundError(f"Target root folder does not exist: {root_folder}")
 
@@ -191,25 +240,22 @@ def run_batch(
     rot = rotator or MultiKeyRotator(storage_path="data/keys.json", telemetry=tel)
     stats = rot.get_stats()
 
-    print("=" * 80)
-    print(" HERMES-FREELLM HIGH-CONCURRENCY GOOGLE DRIVE BATCH RUNNER")
-    print(f" Target Path:       {root_folder}")
-    print(f" Parallel Workers:  {workers}")
-    print(f" Key Pool:          {stats['total_keys']} Total ({stats['active_keys']} Active)")
-    print(f" Inferred Brand:    {custom_source or infer_brand_source(root_folder)}")
-    print("=" * 80)
-
-    packs = find_all_garment_packs(root_folder)
-    if limit and limit > 0:
-        packs = packs[:limit]
+    print("=" * 80, flush=True)
+    print(" HERMES-FREELLM HIGH-CONCURRENCY GOOGLE DRIVE BATCH RUNNER", flush=True)
+    print(f" Target Path:       {root_folder}", flush=True)
+    print(f" Parallel Workers:  {workers}", flush=True)
+    print(f" Key Pool:          {stats['total_keys']} Total ({stats['active_keys']} Active)", flush=True)
+    print(f" Inferred Brand:    {custom_source or infer_brand_source(root_folder)}", flush=True)
+    print(" Skip Markers:      garment-analysis.json, photoshoot.json", flush=True)
+    print("=" * 80, flush=True)
 
     tracker = BatchRunTracker(checkpoint_path="data/batch_progress.json", telemetry=tel)
-    tracker.total = len(packs)
-
     tel.update_batch_state(
         running=True,
+        scanning=True,
         root_folder=root_folder,
-        total=len(packs),
+        discovered=0,
+        total=0,
         processed=0,
         skipped=0,
         failed=0,
@@ -218,48 +264,107 @@ def run_batch(
         stop_requested=False,
     )
 
-    if not packs:
-        print(f"No folders containing images found under: {root_folder}")
-        tel.update_batch_state(running=False)
-        return {"total": 0, "processed": 0, "skipped": 0, "failed": 0}
-
-    print(f"Total Garment Packs Discovered: {len(packs)}\n")
+    work_queue: queue.Queue[Optional[Tuple[str, int]]] = queue.Queue(maxsize=max(32, workers * 8))
     analyzer = DrivePackAnalyzer(rotator=rot)
 
+    def _worker_loop() -> None:
+        while True:
+            item = work_queue.get()
+            if item is None:
+                work_queue.task_done()
+                break
+            folder_path, img_cnt = item
+            try:
+                process_single_pack(
+                    folder_path=folder_path,
+                    img_count=img_cnt,
+                    analyzer=analyzer,
+                    tracker=tracker,
+                    skip_existing=skip_existing,
+                    custom_source=custom_source,
+                    preferred_provider=preferred_provider,
+                )
+            finally:
+                work_queue.task_done()
+
+    worker_threads = []
+    for i in range(workers):
+        t = threading.Thread(target=_worker_loop, name=f"PackWorker-{i+1}", daemon=True)
+        t.start()
+        worker_threads.append(t)
+
+    print(f"🔍 Streaming scan started on: {root_folder} (workers start immediately as folders appear!)", flush=True)
+    queued_count = 0
     try:
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = {
-                executor.submit(
-                    process_single_pack,
-                    folder,
-                    analyzer,
-                    tracker,
-                    skip_existing,
-                    custom_source,
-                    preferred_provider,
-                ): folder
-                for folder, _ in packs
-            }
+        for dirpath, dirnames, filenames in os.walk(root_folder):
+            if tel.batch_state.get("stop_requested"):
+                print("⏹️ Stop requested — halting directory scan.", flush=True)
+                break
 
-            for fut in as_completed(futures):
-                fut.result()
+            # Sort subfolders deterministically and ignore hidden dirs
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+
+            image_count = sum(1 for f in filenames if os.path.splitext(f)[1].lower() in SUPPORTED_IMAGE_EXTS)
+            if image_count >= 1:
+                tracker.record_discovered(1)
+                pack_name = os.path.basename(os.path.normpath(dirpath))
+
+                if skip_existing:
+                    existing_marker = None
+                    for marker in SKIP_MARKER_FILES:
+                        if marker in filenames:
+                            try:
+                                if os.path.getsize(os.path.join(dirpath, marker)) > 50:
+                                    existing_marker = marker
+                                    break
+                            except OSError:
+                                pass
+                    if existing_marker:
+                        tracker.record_skip(dirpath, f"Already has {existing_marker}")
+                        tel.log_event("SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})")
+                        tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")
+                        continue
+
+                queued_count += 1
+                if queued_count == 1:
+                    print(f"📦 First pending garment folder found: {pack_name} ({image_count} imgs) -> Dispatching NOW!", flush=True)
+                elif queued_count % 25 == 0:
+                    print(f"🔍 Scanner update: queued {queued_count} pending garment packs so far...", flush=True)
+
+                work_queue.put((dirpath, image_count))
+
+                if limit and limit > 0 and queued_count >= limit:
+                    print(f"🎯 Reached limit of {limit} pack(s).", flush=True)
+                    break
+
+        tel.update_batch_state(scanning=False)
+        print(f"🔍 Scan complete! Total garment packs discovered: {queued_count}", flush=True)
+
+        # Wait for all queued tasks to finish
+        work_queue.join()
     finally:
-        tel.update_batch_state(running=False)
+        for _ in range(workers):
+            work_queue.put(None)
+        for t in worker_threads:
+            t.join(timeout=5.0)
+        tel.update_batch_state(running=False, scanning=False)
 
-    print("\n" + "=" * 80)
-    print(" BATCH RUN COMPLETE")
-    print(f" Total Packs Processed: {tracker.processed}")
-    print(f" Total Packs Skipped:   {tracker.skipped}")
-    print(f" Total Packs Failed:    {tracker.failed}")
+    print("\n" + "=" * 80, flush=True)
+    print(" 🏁 BATCH RUN COMPLETE", flush=True)
+    print(f" Total Packs Discovered: {tracker.discovered}", flush=True)
+    print(f" Total Packs Processed:  {tracker.processed}", flush=True)
+    print(f" Total Packs Skipped:    {tracker.skipped}", flush=True)
+    print(f" Total Packs Failed:     {tracker.failed}", flush=True)
     final_stats = rot.get_stats()
     print(
-        f" Final Key Pool Health: {final_stats['active_keys']}/{final_stats['total_keys']} Active "
-        f"({final_stats['exhausted_keys']} Exhausted)"
+        f" Final Key Pool Health:  {final_stats['active_keys']}/{final_stats['total_keys']} Active "
+        f"({final_stats['exhausted_keys']} Exhausted)",
+        flush=True,
     )
-    print(" Progress saved to:     data/batch_progress.json")
-    print("=" * 80)
+    print(" Progress saved to:      data/batch_progress.json", flush=True)
+    print("=" * 80, flush=True)
     return {
-        "total": tracker.total,
+        "total": tracker.discovered,
         "processed": tracker.processed,
         "skipped": tracker.skipped,
         "failed": tracker.failed,
@@ -271,8 +376,13 @@ if __name__ == "__main__":
     parser.add_argument("--folder", type=str, required=True, help="Path to Google Drive root folder containing garment packs")
     parser.add_argument("--workers", type=int, default=4, help="Number of parallel worker threads (default: 4)")
     parser.add_argument("--source", type=str, default=None, help="Brand/Source name (auto-detected if omitted)")
-    parser.add_argument("--provider", type=str, default=None, help="Preferred provider (coarena, infron, requesty, groq, numes, tokenharbor, cloudflare, openrouter, gemini)")
-    parser.add_argument("--no-skip", action="store_true", help="Re-analyze even if garment-analysis.json exists")
+    parser.add_argument(
+        "--provider",
+        type=str,
+        default=None,
+        help="Preferred provider (coarena, infron, requesty, groq, numes, tokenharbor, cloudflare, openrouter, gemini)",
+    )
+    parser.add_argument("--no-skip", action="store_true", help="Re-analyze even if garment-analysis.json or photoshoot.json exists")
     parser.add_argument("--limit", type=int, default=None, help="Optional limit of packs to process")
     args = parser.parse_args()
 

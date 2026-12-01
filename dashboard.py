@@ -70,9 +70,10 @@ def get_monitor_data():
         b_done = batch.get("processed", 0) + batch.get("skipped", 0) + batch.get("failed", 0)
         pct = (b_done / b_total * 100) if b_total else 0
         running_providers = sorted({t.get("provider", "-") for t in active_tasks})
-        prov_str = ", ".join(running_providers) if running_providers else "Initializing..."
+        prov_str = ", ".join(running_providers) if running_providers else ("Scanning Drive..." if batch.get("scanning") else "Initializing...")
+        scan_note = f" | 🔍 **Scanning Drive** ({batch.get('discovered', 0)} found)" if batch.get("scanning") else ""
         banner_md = (
-            f"### 🟢 BATCH ANALYSIS RUNNING ({pct:.1f}%)\n"
+            f"### 🟢 BATCH ANALYSIS RUNNING ({pct:.1f}%){scan_note}\n"
             f"- **Folder:** `{batch.get('root_folder', '-')}`\n"
             f"- **Progress:** `{b_done}/{b_total}` | ✅ Processed: `{batch.get('processed', 0)}` | "
             f"⏩ Skipped: `{batch.get('skipped', 0)}` | ❌ Failed: `{batch.get('failed', 0)}` | "
@@ -139,6 +140,22 @@ def get_monitor_data():
             ]
         )
 
+    # Completed packs table (with clickable Drive links and JSON paths)
+    completed_rows = []
+    for cp in snap.get("completed_packs", [])[:60]:
+        completed_rows.append(
+            [
+                cp.get("time", "-"),
+                cp.get("pack_id", "-"),
+                cp.get("images", 0),
+                cp.get("provider", "-"),
+                cp.get("masked_key", "-"),
+                f"{cp.get('elapsed_sec', 0)}s",
+                cp.get("json_path", "-"),
+                cp.get("drive_url", "-"),
+            ]
+        )
+
     # Detailed keys table
     key_rows = []
     for k in stats["keys_list"]:
@@ -168,10 +185,46 @@ def get_monitor_data():
         exhausted,
         total_tokens,
         running_rows,
+        completed_rows,
         prov_rows,
         event_rows,
         key_rows,
     )
+
+
+def handle_preview_json(json_path_input: str):
+    path = (json_path_input or "").strip()
+    if not path:
+        snap = _get_live_telemetry_snapshot()
+        completed = snap.get("completed_packs", [])
+        if not completed:
+            return "", "⚠️ No completed garment packs yet."
+        path = completed[0].get("json_path", "")
+
+    if not path or not os.path.exists(path):
+        return "", f"❌ File not found: `{path}`"
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            content = json.dumps(json.load(f), indent=2)
+        return content, f"✅ Showing `{path}`"
+    except Exception as e:
+        return "", f"❌ Failed to read JSON: {e}"
+
+
+def handle_completed_row_select(evt: gr.SelectData, completed_data):
+    try:
+        row_idx = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+        if completed_data is not None and len(completed_data) > row_idx:
+            row = completed_data.iloc[row_idx].tolist() if hasattr(completed_data, "iloc") else completed_data[row_idx]
+            json_path = str(row[6])
+            drive_url = str(row[7])
+            content, status = handle_preview_json(json_path)
+            if drive_url and drive_url.startswith("http"):
+                status += f" | 🔗 [Open Folder in Google Drive]({drive_url})"
+            return json_path, content, status
+    except Exception as e:
+        return "", "", f"⚠️ Could not load row: {e}"
+    return "", "", "Ready."
 
 
 def handle_bulk_import(raw_text: str, cf_account_id: str, generic_sk_provider: str):
@@ -469,6 +522,22 @@ def create_dashboard() -> gr.Blocks:
                     interactive=False,
                 )
 
+                gr.Markdown("#### ✅ Completed Garment Analyses (Click any row to inspect JSON & Drive Folder Link)")
+                completed_packs_table = gr.Dataframe(
+                    headers=["Time", "Pack ID", "Images", "Provider", "Key", "Duration", "Saved JSON Path", "Google Drive Link"],
+                    interactive=False,
+                )
+                with gr.Accordion("📄 Quick JSON & Drive Link Inspector", open=False):
+                    with gr.Row():
+                        preview_path_box = gr.Textbox(
+                            placeholder="Click any completed row above, or leave empty to preview latest JSON...",
+                            label="garment-analysis.json Path",
+                            scale=4,
+                        )
+                        preview_latest_btn = gr.Button("📄 Preview Latest JSON", variant="primary", scale=1)
+                    preview_status_md = gr.Markdown("")
+                    preview_json_code = gr.Code(label="Saved garment-analysis.json", language="json", lines=16)
+
                 gr.Markdown("#### 🏢 Provider Summary & Quota Stats")
                 provider_table = gr.Dataframe(
                     headers=["Provider", "Total Keys", "Active", "In-Flight", "Cooldown", "Exhausted", "Total Req", "Success", "Failed", "Tokens"],
@@ -496,10 +565,22 @@ def create_dashboard() -> gr.Blocks:
                     exhausted_box,
                     tokens_box,
                     running_tasks_table,
+                    completed_packs_table,
                     provider_table,
                     activity_table,
                     keys_table,
                 ]
+
+                completed_packs_table.select(
+                    fn=handle_completed_row_select,
+                    inputs=[completed_packs_table],
+                    outputs=[preview_path_box, preview_json_code, preview_status_md],
+                )
+                preview_latest_btn.click(
+                    fn=handle_preview_json,
+                    inputs=[preview_path_box],
+                    outputs=[preview_json_code, preview_status_md],
+                )
 
                 refresh_stats_btn.click(fn=get_monitor_data, outputs=monitor_outputs)
                 reset_cooldown_btn.click(
@@ -530,7 +611,7 @@ def create_dashboard() -> gr.Blocks:
                                 value="Auto-Rotate (Best Available)",
                                 label="Provider Strategy",
                             )
-                        batch_skip = gr.Checkbox(value=True, label="Skip folders that already contain garment-analysis.json")
+                        batch_skip = gr.Checkbox(value=True, label="Skip folders that already contain garment-analysis.json or photoshoot.json")
                         with gr.Row():
                             start_batch_btn = gr.Button("▶️ Start Batch Analysis", variant="primary", size="lg")
                             stop_batch_btn = gr.Button("⏹️ Stop Batch", variant="stop", size="lg")

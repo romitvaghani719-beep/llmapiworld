@@ -10,17 +10,20 @@ class LiveTelemetry:
     """
     Thread-safe live execution tracker shared across the rotator, batch runner,
     and Gradio dashboard so users can see in real time which provider, key, and
-    model are currently analyzing each garment pack.
+    model are currently analyzing each garment pack, plus completed JSON outputs.
     """
 
-    def __init__(self, state_path: str = "data/live_telemetry.json", max_events: int = 80):
+    def __init__(self, state_path: str = "data/live_telemetry.json", max_events: int = 100):
         self.state_path = state_path
         self._lock = threading.Lock()
         self.active_tasks: Dict[str, Dict[str, Any]] = {}
         self.recent_events: deque = deque(maxlen=max_events)
+        self.completed_packs: deque = deque(maxlen=150)
         self.batch_state: Dict[str, Any] = {
             "running": False,
+            "scanning": False,
             "root_folder": "",
+            "discovered": 0,
             "total": 0,
             "processed": 0,
             "skipped": 0,
@@ -104,6 +107,35 @@ class LiveTelemetry:
             self._append_event_unlocked(level, pack_id, provider, masked_key, model, message)
             self._persist_unlocked()
 
+    def record_completed_pack(
+        self,
+        pack_id: str,
+        folder_path: str,
+        json_path: str,
+        drive_url: str,
+        provider: str,
+        masked_key: str,
+        model: str,
+        images_count: int,
+        elapsed_sec: float,
+    ) -> None:
+        with self._lock:
+            self.completed_packs.appendleft(
+                {
+                    "time": time.strftime("%H:%M:%S"),
+                    "pack_id": pack_id,
+                    "images": images_count,
+                    "provider": provider.upper(),
+                    "masked_key": masked_key,
+                    "model": model,
+                    "elapsed_sec": round(elapsed_sec, 1),
+                    "folder_path": folder_path,
+                    "json_path": json_path,
+                    "drive_url": drive_url or "-",
+                }
+            )
+            self._persist_unlocked()
+
     def log_event(
         self,
         level: str,
@@ -134,6 +166,7 @@ class LiveTelemetry:
             return {
                 "active_tasks": active_list,
                 "recent_events": list(self.recent_events),
+                "completed_packs": list(self.completed_packs),
                 "batch_state": dict(self.batch_state),
                 "timestamp": now,
             }
@@ -181,6 +214,7 @@ class LiveTelemetry:
             payload = {
                 "active_tasks": active_list,
                 "recent_events": list(self.recent_events),
+                "completed_packs": list(self.completed_packs),
                 "batch_state": dict(self.batch_state),
                 "timestamp": now,
             }
