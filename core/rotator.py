@@ -311,6 +311,116 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
+    "electronhub": {
+        "display_name": "ElectronHub",
+        "base_url": "https://api.electronhub.ai/v1",
+        "vision_models": ["gemini-2.5-flash", "gpt-4o-mini"],
+        "text_models": ["deepseek-v3", "gpt-4o-mini"],
+        "supports_vision": True,
+        "rpm_limit": 15,
+        "rpd_limit": 300,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "cohere": {
+        "display_name": "Cohere",
+        "base_url": "https://api.cohere.ai/compatibility/v1",
+        "vision_models": ["command-a-vision-07-2025", "c4ai-aya-vision-32b"],
+        "text_models": ["command-a-03-2025", "command-r-plus-08-2024"],
+        "supports_vision": True,
+        "rpm_limit": 18,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 65,
+        "cooldown_daily_seconds": 86400,
+    },
+    "siliconflow": {
+        "display_name": "SiliconFlow",
+        "base_url": "https://api.siliconflow.com/v1",
+        "vision_models": ["Qwen/Qwen2.5-VL-72B-Instruct", "Qwen/Qwen2.5-VL-7B-Instruct"],
+        "text_models": ["Qwen/Qwen2.5-7B-Instruct", "THUDM/glm-4-9b-chat"],
+        "supports_vision": True,
+        "rpm_limit": 15,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "airforce": {
+        "display_name": "API.Airforce",
+        "base_url": "https://api.airforce/v1",
+        "vision_models": ["gpt-4o-mini", "gemini-2.5-flash"],
+        "text_models": ["deepseek-v3", "llama-3.3-70b"],
+        "supports_vision": True,
+        "rpm_limit": 1,
+        "rpd_limit": 500,
+        "cooldown_rpm_seconds": 65,
+        "cooldown_daily_seconds": 86400,
+    },
+    "pollinations": {
+        "display_name": "Pollinations AI",
+        "base_url": "https://gen.pollinations.ai/v1",
+        "vision_models": ["openai", "gemini"],
+        "text_models": ["openai", "deepseek"],
+        "supports_vision": True,
+        "rpm_limit": 10,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "huggingface": {
+        "display_name": "HuggingFace Router",
+        "base_url": "https://router.huggingface.co/v1",
+        "vision_models": ["Qwen/Qwen2.5-VL-7B-Instruct", "meta-llama/Llama-3.2-11B-Vision-Instruct"],
+        "text_models": ["meta-llama/Llama-3.3-70B-Instruct"],
+        "supports_vision": True,
+        "rpm_limit": 15,
+        "rpd_limit": 150,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "unorouter": {
+        "display_name": "UnoRouter",
+        "base_url": "https://api.unorouter.com/v1",
+        "vision_models": ["gemini-2.5-flash:free", "qwen/qwen2.5-vl-72b-instruct:free"],
+        "text_models": ["deepseek/deepseek-chat:free"],
+        "supports_vision": True,
+        "rpm_limit": 1,
+        "rpd_limit": 150,
+        "cooldown_rpm_seconds": 65,
+        "cooldown_daily_seconds": 86400,
+    },
+    "bazaarlink": {
+        "display_name": "BazaarLink",
+        "base_url": "https://bazaarlink.ai/api/v1",
+        "vision_models": ["auto:free"],
+        "text_models": ["auto:free"],
+        "supports_vision": True,
+        "rpm_limit": 10,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "tokenreply": {
+        "display_name": "TokenReply",
+        "base_url": "https://api.tokenreply.com/v1",
+        "vision_models": ["gemini-2.5-flash", "gpt-4o-mini"],
+        "text_models": ["deepseek-chat"],
+        "supports_vision": True,
+        "rpm_limit": 10,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "ollama": {
+        "display_name": "Ollama Cloud",
+        "base_url": "https://ollama.com/v1",
+        "vision_models": ["qwen2.5vl:7b", "llama3.2-vision:11b"],
+        "text_models": ["qwen3:8b", "gpt-oss:20b"],
+        "supports_vision": True,
+        "rpm_limit": 10,
+        "rpd_limit": 200,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
 }
 
 # Context URL hints -> provider name
@@ -337,6 +447,17 @@ URL_PROVIDER_HINTS = {
     "llm7.io": "llm7",
     "z.ai": "zhipu",
     "bigmodel.cn": "zhipu",
+    "electronhub.ai": "electronhub",
+    "cohere.com": "cohere",
+    "cohere.ai": "cohere",
+    "siliconflow.com": "siliconflow",
+    "api.airforce": "airforce",
+    "pollinations.ai": "pollinations",
+    "huggingface.co": "huggingface",
+    "unorouter.com": "unorouter",
+    "bazaarlink.ai": "bazaarlink",
+    "tokenreply.com": "tokenreply",
+    "ollama.com": "ollama",
 }
 
 VISION_NAME_KEYWORDS = (
@@ -355,12 +476,16 @@ VISION_NAME_KEYWORDS = (
     "gemma-4",
     "pixtral",
     "qwen2.5-vl",
+    "qwen2.5vl",
     "qwen3-vl",
     "qwen3.8",
     "qwen3.6",
     "qwen3.5",
     "glm-4.6v",
     "glm-4v",
+    "aya-vision",
+    "command-a-vision",
+    "llama3.2-vision",
     "neva",
     "muse-spark",
     "omni",
@@ -585,6 +710,8 @@ class MultiKeyRotator:
             return "nvidia"
         if k.startswith("sk-orca-"):
             return "orcarouter"
+        if k.startswith("hf_"):
+            return "huggingface"
         if k.startswith("gsk_"):
             return "groq"
         if k.startswith("sk-or-"):
@@ -612,7 +739,7 @@ class MultiKeyRotator:
             return False
         if t.startswith(("http://", "https://", "curl", "-", "{", "}", "[", "]", "#")):
             return False
-        known_prefixes = ("AIza", "nvapi-", "sk-orca-", "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-")
+        known_prefixes = ("AIza", "nvapi-", "sk-orca-", "hf_", "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-")
         if t.startswith(known_prefixes):
             return True
         # account_id:token format
