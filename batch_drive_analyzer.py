@@ -26,6 +26,121 @@ logging.basicConfig(
 logger = logging.getLogger("BatchDriveRunner")
 
 SKIP_MARKER_FILES = ("garment-analysis.json", "photoshoot.json")
+LOCK_FILENAME = ".garment-analysis.lock"
+LOCK_STALE_SECONDS = 900  # 15 minutes stale TTL for crashed Colab sessions
+
+_FOLDER_LOCKS_MUTEX = Lock()
+_ACTIVE_FOLDER_LOCKS: Dict[str, str] = {}
+
+
+def _canonical_folder(folder_path: str) -> str:
+    return os.path.realpath(os.path.abspath(folder_path))
+
+
+def _read_lock_timestamp(lock_path: str) -> float:
+    try:
+        with open(lock_path, "r", encoding="utf-8") as lf:
+            meta = json.load(lf)
+        if isinstance(meta, dict) and meta.get("locked_at") is not None:
+            return float(meta["locked_at"])
+    except Exception:
+        pass
+    try:
+        return os.path.getmtime(lock_path)
+    except OSError:
+        return 0.0
+
+
+def is_folder_locked(folder_path: str, stale_seconds: int = LOCK_STALE_SECONDS) -> bool:
+    """Returns True if the folder is currently locked by an active local thread or remote Drive worker."""
+    canon = _canonical_folder(folder_path)
+    with _FOLDER_LOCKS_MUTEX:
+        if canon in _ACTIVE_FOLDER_LOCKS:
+            return True
+    lock_path = os.path.join(folder_path, LOCK_FILENAME)
+    if os.path.exists(lock_path):
+        age = time.time() - _read_lock_timestamp(lock_path)
+        if age < stale_seconds:
+            return True
+    return False
+
+
+def acquire_folder_lock(folder_path: str, stale_seconds: int = LOCK_STALE_SECONDS) -> Optional[str]:
+    """
+    Atomically acquires an exclusive process + Drive filesystem lock (.garment-analysis.lock)
+    for folder_path so no two parallel workers or Colab sessions process the same folder concurrently.
+    Returns an owner_token string if acquired, or None if already locked.
+    """
+    canon = _canonical_folder(folder_path)
+    lock_path = os.path.join(folder_path, LOCK_FILENAME)
+    owner_token = f"{threading.current_thread().name}:{os.getpid()}:{time.time():.6f}"
+
+    with _FOLDER_LOCKS_MUTEX:
+        if canon in _ACTIVE_FOLDER_LOCKS:
+            return None
+
+        if os.path.exists(lock_path):
+            age = time.time() - _read_lock_timestamp(lock_path)
+            if age < stale_seconds:
+                return None
+            # Stale lock left behind by a crashed/disconnected worker: reclaim it
+            try:
+                os.remove(lock_path)
+            except OSError:
+                return None
+
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            return None
+        except OSError:
+            return None
+
+        try:
+            payload = {
+                "owner": owner_token,
+                "pid": os.getpid(),
+                "thread": threading.current_thread().name,
+                "locked_at": time.time(),
+                "locked_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            with os.fdopen(fd, "w", encoding="utf-8") as lf:
+                json.dump(payload, lf)
+        except Exception:
+            try:
+                os.remove(lock_path)
+            except OSError:
+                pass
+            return None
+
+        _ACTIVE_FOLDER_LOCKS[canon] = owner_token
+        return owner_token
+
+
+def release_folder_lock(folder_path: str, owner_token: Optional[str]) -> None:
+    """Releases the exclusive folder lock (on completion or provider failure) if owned by owner_token."""
+    if not owner_token:
+        return
+    canon = _canonical_folder(folder_path)
+    lock_path = os.path.join(folder_path, LOCK_FILENAME)
+
+    with _FOLDER_LOCKS_MUTEX:
+        current = _ACTIVE_FOLDER_LOCKS.get(canon)
+        if current != owner_token:
+            return
+        _ACTIVE_FOLDER_LOCKS.pop(canon, None)
+        try:
+            if os.path.exists(lock_path):
+                with open(lock_path, "r", encoding="utf-8") as lf:
+                    meta = json.load(lf)
+                if not isinstance(meta, dict) or meta.get("owner") == owner_token:
+                    os.remove(lock_path)
+        except Exception:
+            try:
+                if os.path.exists(lock_path):
+                    os.remove(lock_path)
+            except OSError:
+                pass
 
 
 def infer_brand_source(path: str) -> str:
@@ -199,20 +314,32 @@ def process_single_pack(
 
     pack_name = os.path.basename(os.path.normpath(folder_path))
 
-    if skip_existing:
-        existing_marker = check_existing_analysis(folder_path)
-        if existing_marker:
-            tracker.record_skip(folder_path, f"Already has {existing_marker}")
-            tracker.telemetry.log_event(
-                "SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})"
-            )
-            tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")
-            return
-
-    brand = custom_source or infer_brand_source(folder_path)
-    print(f"🚀 START analyzing '{pack_name}' ({img_count} images) | Brand: {brand}", flush=True)
+    # Acquire exclusive folder lock FIRST so no parallel thread/instance can analyze the same folder simultaneously
+    lock_token = acquire_folder_lock(folder_path)
+    if not lock_token:
+        tracker.record_skip(folder_path, "Locked by another active worker")
+        tracker.telemetry.log_event(
+            "LOCKED", pack_name, "-", "-", "-", "Skipped (folder currently locked by another worker)"
+        )
+        tracker.print_progress(pack_name, "🔒 LOCKED", "Already being analyzed by another worker")
+        return
 
     try:
+        # Double-check after lock acquisition in case another worker finished it just before
+        if skip_existing:
+            existing_marker = check_existing_analysis(folder_path)
+            if existing_marker:
+                ensure_html_for_existing_json(folder_path, existing_marker)
+                tracker.record_skip(folder_path, f"Already has {existing_marker}")
+                tracker.telemetry.log_event(
+                    "SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})"
+                )
+                tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")
+                return
+
+        brand = custom_source or infer_brand_source(folder_path)
+        print(f"🚀 START analyzing '{pack_name}' ({img_count} images) | Brand: {brand}", flush=True)
+
         t0 = time.time()
         result = analyzer.analyze_pack(
             folder_or_files=folder_path,
@@ -254,6 +381,9 @@ def process_single_pack(
         err = str(e)[:140]
         tracker.record_failure(folder_path, err)
         tracker.print_progress(pack_name, "❌ FAIL", f"Error: {err}")
+    finally:
+        # Always unlock on completion or failure so another worker/provider can retry failed folders
+        release_folder_lock(folder_path, lock_token)
 
 
 def run_batch(
@@ -355,6 +485,12 @@ def run_batch(
                         tel.log_event("SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})")
                         tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")
                         continue
+
+                if is_folder_locked(dirpath):
+                    tracker.record_skip(dirpath, "Locked by another active worker")
+                    tel.log_event("LOCKED", pack_name, "-", "-", "-", "Skipped (locked by another worker)")
+                    tracker.print_progress(pack_name, "🔒 LOCKED", "Locked by another worker")
+                    continue
 
                 queued_count += 1
                 if queued_count == 1:
