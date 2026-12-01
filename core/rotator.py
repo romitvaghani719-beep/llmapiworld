@@ -334,6 +334,7 @@ class MultiKeyRotator:
         self._lock = threading.Lock()
         self.keys: List[KeyRecord] = []
         self.discovered_models: Dict[str, Dict[str, List[str]]] = {}
+        self._probed_providers: set = set()
         self.default_cloudflare_account_id: str = ""
         self._load_keys()
 
@@ -606,8 +607,12 @@ class MultiKeyRotator:
                     "image" in modalities
                     or any(kw in mid.lower() for kw in VISION_NAME_KEYWORDS)
                 )
-                # Prefer :free models first on aggregators
-                is_free = ":free" in mid.lower() or "free" in mid.lower()
+                pricing = item.get("pricing") or {}
+                is_zero_cost = (
+                    str(pricing.get("prompt", "")).strip() in ("0", "0.0")
+                    and str(pricing.get("completion", "")).strip() in ("0", "0.0")
+                )
+                is_free = ":free" in mid.lower() or "free" in mid.lower() or is_zero_cost
                 if is_vision:
                     if is_free:
                         vision_found.insert(0, mid)
@@ -774,6 +779,20 @@ class MultiKeyRotator:
 
             endpoint_url = f"{base_url}/chat/completions"
             provider_cfg = PROVIDER_CONFIGS.get(key_record.provider, PROVIDER_CONFIGS["openrouter"])
+
+            # Lazy one-time model discovery per provider so aggregators use real live model IDs
+            should_probe = False
+            with self._lock:
+                if (
+                    not model
+                    and key_record.provider not in self._probed_providers
+                    and key_record.provider not in self.discovered_models
+                ):
+                    self._probed_providers.add(key_record.provider)
+                    should_probe = True
+            if should_probe:
+                self.probe_provider_models(key_record)
+
             candidate_models = self._get_candidate_models(key_record.provider, require_vision, override_model=model)
             norm_messages = self._normalize_messages_for_provider(key_record.provider, messages)
 
@@ -858,6 +877,25 @@ class MultiKeyRotator:
                                 msg = f"429 cooldown ({cooldown_secs}s) -> Rotating key"
                             self._save_keys_unlocked()
                         self.telemetry.update_task_status(task_id, "ROTATING", message=msg, level="WARN")
+                        key_rotated = True
+                        break
+
+                    if status_code == 402:
+                        # Insufficient credits for this model; try next model if it wasn't :free, otherwise mark exhausted
+                        if ":free" not in target_model.lower() and len(candidate_models) > 1:
+                            self.telemetry.update_task_status(
+                                task_id,
+                                "MODEL_FALLBACK",
+                                message=f"Model '{target_model}' requires credits (402), trying next model",
+                                level="WARN",
+                            )
+                            continue
+                        with self._lock:
+                            key_record.mark_exhausted("Credits/Balance exhausted (402)")
+                            self._save_keys_unlocked()
+                        self.telemetry.update_task_status(
+                            task_id, "ROTATING", message="402 credits exhausted -> Rotating key", level="WARN"
+                        )
                         key_rotated = True
                         break
 
