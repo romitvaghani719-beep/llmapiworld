@@ -81,7 +81,7 @@ def ensure_html_for_existing_json(folder_path: str, marker: str) -> None:
         try:
             with open(html_path, "r", encoding="utf-8", errors="ignore") as hf:
                 head = hf.read()
-                if "Garment Colors, Layers &amp; Background" in head:
+                if "Garment Colors, Layers &amp; Background" in head and 'id="imageLightbox"' in head:
                     return
         except Exception:
             pass

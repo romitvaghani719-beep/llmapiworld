@@ -123,7 +123,7 @@ def _resolve_file_in_folder(folder_path: Optional[str], filename: str) -> Option
     return None
 
 
-def _image_src(folder_path: Optional[str], filename: str, inline_images: bool, max_thumb_dim: int = 720) -> str:
+def _image_src(folder_path: Optional[str], filename: str, inline_images: bool, max_thumb_dim: int = 960) -> str:
     if inline_images and folder_path and filename:
         full_path = _resolve_file_in_folder(folder_path, filename)
         if full_path:
@@ -227,17 +227,21 @@ def render_garment_html(
             main_src = src
         shot_srcs.append({"shot": item["shot"], "fname": fname, "src": src})
 
-    # Left thumbnails
+    # Left thumbnails (placed above main stage; reads img src directly to avoid duplicate base64 bloat)
     thumb_buttons = []
-    for item in shot_srcs:
+    main_idx = 0
+    for idx, item in enumerate(shot_srcs):
         fname = item["fname"]
         src = item["src"]
         s = item["shot"]
+        if fname == main_pic:
+            main_idx = idx
         active_cls = "active" if fname == main_pic else ""
         short_lbl = _esc(s.get("view") or s.get("kind") or fname)
+        cap_txt = f"{_esc(fname)} — {_esc(s.get('kind'))}"
         thumb_buttons.append(
-            f"<button type='button' class='thumb-btn {active_cls}' "
-            f"onclick=\"selectRefShot(this, '{src}', '{_esc(fname)} — {_esc(s.get('kind'))}')\">"
+            f"<button type='button' class='thumb-btn {active_cls}' data-idx='{idx}' data-caption=\"{cap_txt}\" "
+            f"onclick='selectRefShotByIndex({idx})'>"
             f"<img src='{src}' alt='{_esc(fname)}' loading='lazy'/>"
             f"<span class='thumb-cap'>{short_lbl}</span>"
             f"</button>"
@@ -246,7 +250,7 @@ def render_garment_html(
 
     # Visual Shot Gallery cards (Tab 2)
     shot_gallery_cards = []
-    for item in shot_srcs:
+    for idx, item in enumerate(shot_srcs):
         s = item["shot"]
         fname = item["fname"]
         src = item["src"]
@@ -254,7 +258,7 @@ def render_garment_html(
         face_badge = "<span class='badge green'>Face</span>" if s.get("face_visible") else "<span class='badge'>No Face</span>"
         hands_badge = "<span class='badge green'>Hands</span>" if s.get("hands_visible") else "<span class='badge'>No Hands</span>"
         shot_gallery_cards.append(
-            f"<div class='shot-card' onclick=\"selectRefShot(null, '{src}', '{_esc(fname)} — {_esc(s.get('kind'))}')\">"
+            f"<div class='shot-card' onclick='selectAndZoomShot({idx})'>"
             f"<div class='shot-img-box'><img src='{src}' alt='{_esc(fname)}' loading='lazy'/>{main_pill}</div>"
             f"<div class='shot-info'>"
             f"<div class='shot-name'>{_esc(fname)}</div>"
@@ -444,34 +448,12 @@ def render_garment_html(
     align-items: center;
   }}
 
-  /* Left Photo Stage */
-  .photo-stage {{
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    overflow: hidden;
-    text-align: center;
-  }}
-  .photo-stage img {{
-    width: 100%;
-    height: 440px;
-    object-fit: contain;
-    display: block;
-    background: #ffffff;
-  }}
-  .photo-caption {{
-    padding: 7px 12px;
-    font-size: 0.78rem;
-    color: var(--muted);
-    background: var(--surface);
-    border-top: 1px solid var(--border);
-    font-weight: 600;
-  }}
+  /* Left Photo Stage & Top Thumbnails */
   .thumbs-grid {{
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
-    margin-top: 10px;
+    gap: 6px;
+    margin: 0 0 10px 0;
   }}
   .thumb-btn {{
     background: var(--card);
@@ -488,20 +470,153 @@ def render_garment_html(
   }}
   .thumb-btn img {{
     width: 100%;
-    height: 68px;
+    height: 54px;
     object-fit: cover;
     border-radius: 6px;
     display: block;
   }}
   .thumb-cap {{
     display: block;
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     color: var(--muted);
-    margin-top: 3px;
+    margin-top: 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }}
+  .photo-stage {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    text-align: center;
+  }}
+  .photo-zoom-btn {{
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: #ffffff;
+    cursor: zoom-in;
+    position: relative;
+  }}
+  .photo-stage img {{
+    width: 100%;
+    height: auto;
+    max-height: 460px;
+    object-fit: contain;
+    display: block;
+    background: #ffffff;
+  }}
+  .zoom-hint {{
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    background: rgba(15, 23, 42, 0.72);
+    color: #ffffff;
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    opacity: 0.85;
+    transition: opacity 0.15s ease;
+    pointer-events: none;
+  }}
+  .photo-zoom-btn:hover .zoom-hint {{ opacity: 1; }}
+  .photo-caption {{
+    padding: 7px 12px;
+    font-size: 0.78rem;
+    color: var(--muted);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    font-weight: 600;
+  }}
+
+  /* Native Image Lightbox Modal */
+  dialog.lightbox:modal {{
+    overscroll-behavior: contain;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 0;
+    max-width: min(92vw, 980px);
+    max-height: 92vh;
+    width: min(92vw, 760px);
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
+    margin: auto;
+  }}
+  dialog.lightbox[open] {{
+    display: flex;
+    flex-direction: column;
+  }}
+  dialog.lightbox::backdrop {{
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(4px);
+  }}
+  .lb-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--card);
+  }}
+  .lb-title {{
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--text);
+  }}
+  .lb-close {{
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+  }}
+  .lb-close:hover {{ background: #e2e8f0; }}
+  .lb-body {{
+    padding: 14px;
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+    min-height: 260px;
+  }}
+  .lb-body img {{
+    max-width: 100%;
+    max-height: 70vh;
+    object-fit: contain;
+    display: block;
+    border-radius: 8px;
+  }}
+  .lb-foot {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }}
+  .lb-nav-btn {{
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+  }}
+  .lb-nav-btn:hover {{ border-color: var(--accent); color: var(--accent); }}
 
   /* Tabs */
   .tabs-bar {{
@@ -735,11 +850,14 @@ def render_garment_html(
     <aside class="left-col">
       <div class="card">
         <div class="card-title">Garment Reference <span class="muted">{_esc(len(shot_srcs))} photos</span></div>
+        <div class="thumbs-grid">{thumbs_html}</div>
         <div class="photo-stage">
-          <img id="mainRefImg" src="{main_src}" alt="{pack_id}" />
+          <button type="button" class="photo-zoom-btn" onclick="openLightboxCurrent()" aria-label="Open enlarged photo view">
+            <img id="mainRefImg" src="{main_src}" alt="{pack_id}" />
+            <span class="zoom-hint">Click to enlarge</span>
+          </button>
           <div id="mainRefCaption" class="photo-caption">{_esc(main_pic)} &bull; Main Reference</div>
         </div>
-        <div class="thumbs-grid">{thumbs_html}</div>
       </div>
     </aside>
 
@@ -819,7 +937,7 @@ def render_garment_html(
       <!-- TAB 2: SHOTS GALLERY -->
       <section id="tab-shots" class="tab-pane">
         <div class="card">
-          <div class="card-title">All Analyzed Shots <span class="muted">Click any card to preview on left</span></div>
+          <div class="card-title">All Analyzed Shots <span class="muted">Click any card to open large view</span></div>
           <div class="shots-grid">{shots_gallery_html}</div>
         </div>
       </section>
@@ -844,17 +962,111 @@ def render_garment_html(
   </div>
 </div>
 
+<dialog id="imageLightbox" class="lightbox" closedby="any" aria-labelledby="lightboxCaption">
+  <div class="lb-head">
+    <h1 id="lightboxCaption" class="lb-title">{_esc(main_pic)}</h1>
+    <form method="dialog">
+      <button type="submit" class="lb-close" autofocus aria-label="Close enlarged photo">&times; Close</button>
+    </form>
+  </div>
+  <div class="lb-body">
+    <img id="lightboxImg" src="{main_src}" alt="{pack_id}" />
+  </div>
+  <div class="lb-foot">
+    <button type="button" class="lb-nav-btn" onclick="stepLightbox(-1)">&larr; Prev</button>
+    <span id="lightboxCounter" class="muted"></span>
+    <button type="button" class="lb-nav-btn" onclick="stepLightbox(1)">Next &rarr;</button>
+  </div>
+</dialog>
+
 <script>
-function selectRefShot(btn, src, caption) {{
+var currentShotIdx = {main_idx};
+
+function getThumbList() {{
+  return Array.prototype.slice.call(document.querySelectorAll('.thumb-btn'));
+}}
+
+function selectRefShotByIndex(idx) {{
+  var thumbs = getThumbList();
+  if (!thumbs.length) return;
+  if (idx < 0) idx = thumbs.length - 1;
+  if (idx >= thumbs.length) idx = 0;
+  currentShotIdx = idx;
+  var btn = thumbs[idx];
+  var img = btn.querySelector('img');
+  var src = img ? img.getAttribute('src') : '';
+  var caption = btn.getAttribute('data-caption') || '';
   var mainImg = document.getElementById('mainRefImg');
   var cap = document.getElementById('mainRefCaption');
   if (mainImg && src) mainImg.src = src;
   if (cap && caption) cap.innerText = caption;
-  if (btn) {{
-    document.querySelectorAll('.thumb-btn').forEach(function(el) {{ el.classList.remove('active'); }});
-    btn.classList.add('active');
-  }}
+  thumbs.forEach(function(el) {{ el.classList.remove('active'); }});
+  btn.classList.add('active');
+  syncLightboxFromIndex(idx);
 }}
+
+function syncLightboxFromIndex(idx) {{
+  var thumbs = getThumbList();
+  var btn = thumbs[idx];
+  if (!btn) return;
+  var img = btn.querySelector('img');
+  var src = img ? img.getAttribute('src') : '';
+  var caption = btn.getAttribute('data-caption') || '';
+  var lbImg = document.getElementById('lightboxImg');
+  var lbCap = document.getElementById('lightboxCaption');
+  var lbCnt = document.getElementById('lightboxCounter');
+  if (lbImg && src) lbImg.src = src;
+  if (lbCap) lbCap.innerText = caption;
+  if (lbCnt) lbCnt.innerText = (idx + 1) + ' / ' + thumbs.length;
+}}
+
+function openLightboxCurrent() {{
+  var lb = document.getElementById('imageLightbox');
+  if (!lb) return;
+  var thumbs = getThumbList();
+  if (thumbs.length) {{
+    syncLightboxFromIndex(currentShotIdx);
+  }} else {{
+    var mainImg = document.getElementById('mainRefImg');
+    var cap = document.getElementById('mainRefCaption');
+    var lbImg = document.getElementById('lightboxImg');
+    var lbCap = document.getElementById('lightboxCaption');
+    if (lbImg && mainImg) lbImg.src = mainImg.src;
+    if (lbCap && cap) lbCap.innerText = cap.innerText;
+  }}
+  if (!lb.open && typeof lb.showModal === 'function') lb.showModal();
+}}
+
+function selectAndZoomShot(idx) {{
+  selectRefShotByIndex(idx);
+  openLightboxCurrent();
+}}
+
+function stepLightbox(delta) {{
+  var thumbs = getThumbList();
+  if (!thumbs.length) return;
+  selectRefShotByIndex(currentShotIdx + delta);
+}}
+
+(function initLightbox() {{
+  var lb = document.getElementById('imageLightbox');
+  if (!lb) return;
+  lb.addEventListener('close', function() {{ lb.returnValue = ''; }});
+  lb.addEventListener('keydown', function(e) {{
+    if (e.key === 'ArrowLeft') stepLightbox(-1);
+    else if (e.key === 'ArrowRight') stepLightbox(1);
+  }});
+  if (!('closedBy' in HTMLDialogElement.prototype)) {{
+    var pressedOutside = false;
+    var isOutside = function(e) {{
+      var r = lb.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    }};
+    lb.addEventListener('pointerdown', function(e) {{ pressedOutside = isOutside(e); }});
+    lb.addEventListener('pointerup', function(e) {{ if (pressedOutside && isOutside(e)) lb.close(); }});
+  }}
+}})();
+
 function openTab(evt, tabId) {{
   document.querySelectorAll('.tab-pane').forEach(function(p) {{ p.classList.remove('active'); }});
   document.querySelectorAll('.tab-btn').forEach(function(b) {{ b.classList.remove('active'); }});
