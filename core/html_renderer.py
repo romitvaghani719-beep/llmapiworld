@@ -1,8 +1,15 @@
 import base64
 import html
+import io
 import json
 import os
 from typing import Any, Dict, List, Optional
+
+try:
+    from PIL import Image
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 
 
 def _rgb_str(rgb: Any) -> str:
@@ -88,11 +95,23 @@ def _render_single_color_pill(label: str, color_obj: Optional[Dict[str, Any]]) -
     )
 
 
-def _image_src(folder_path: Optional[str], filename: str, inline_images: bool) -> str:
+def _image_src(folder_path: Optional[str], filename: str, inline_images: bool, max_thumb_dim: int = 420) -> str:
     if inline_images and folder_path:
         full_path = os.path.join(folder_path, filename)
         if os.path.isfile(full_path):
             try:
+                if HAS_PIL:
+                    with Image.open(full_path) as img:
+                        if img.mode in ("RGBA", "P"):
+                            img = img.convert("RGB")
+                        w, h = img.size
+                        if max(w, h) > max_thumb_dim:
+                            scale = max_thumb_dim / max(w, h)
+                            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        img.save(buf, format="JPEG", quality=75)
+                        b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+                        return f"data:image/jpeg;base64,{b64}"
                 ext = os.path.splitext(filename)[1].lower().lstrip(".") or "jpeg"
                 if ext == "jpg":
                     ext = "jpeg"
@@ -108,13 +127,12 @@ def render_garment_html(
     data: Dict[str, Any],
     folder_path: Optional[str] = None,
     drive_url: str = "",
-    inline_images: bool = False,
+    inline_images: bool = True,
 ) -> str:
     """
     Renders a self-contained HTML dashboard report for a garment-analysis.json payload.
-    - When inline_images=False (default when saved in Drive folder), image tags reference
-      relative filenames ('img1.jpg') so opening garment-analysis.html in the folder works cleanly.
-    - When inline_images=True (used in Gradio preview), images are embedded as base64 data URIs.
+    Embeds lightweight JPEG thumbnails when inline_images=True so opening garment-analysis.html
+    directly from Google Drive or locally shows every photo cleanly.
     """
     pack_id = _esc(data.get("pack_id") or data.get("id") or "Garment Pack")
     source = _esc(data.get("source", "-"))

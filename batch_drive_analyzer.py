@@ -9,6 +9,7 @@ import time
 from threading import Lock
 from typing import Dict, Optional, Tuple
 
+from core.html_renderer import render_garment_html
 from core.pack_analyzer import SUPPORTED_IMAGE_EXTS, DrivePackAnalyzer
 from core.rotator import MultiKeyRotator
 from core.telemetry import LiveTelemetry, shared_telemetry
@@ -71,6 +72,24 @@ def check_existing_analysis(folder_path: str) -> Optional[str]:
         except Exception:
             continue
     return None
+
+
+def ensure_html_for_existing_json(folder_path: str, marker: str) -> None:
+    """If a folder already has valid garment-analysis.json or photoshoot.json but lacks garment-analysis.html, generate it locally."""
+    html_path = os.path.join(folder_path, "garment-analysis.html")
+    if os.path.exists(html_path):
+        return
+    json_path = os.path.join(folder_path, marker)
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("garment"), dict) and "error" not in data:
+            drive_url = get_google_drive_folder_url(folder_path)
+            html_doc = render_garment_html(data, folder_path=folder_path, drive_url=drive_url, inline_images=True)
+            with open(html_path, "w", encoding="utf-8") as hf:
+                hf.write(html_doc)
+    except Exception:
+        pass
 
 
 class BatchRunTracker:
@@ -319,6 +338,7 @@ def run_batch(
                 if skip_existing and any(m in filenames for m in SKIP_MARKER_FILES):
                     existing_marker = check_existing_analysis(dirpath)
                     if existing_marker:
+                        ensure_html_for_existing_json(dirpath, existing_marker)
                         tracker.record_skip(dirpath, f"Already has {existing_marker}")
                         tel.log_event("SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})")
                         tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")

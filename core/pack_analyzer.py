@@ -213,7 +213,7 @@ Instructions:
                     normalized_json,
                     folder_path=target_folder,
                     drive_url=drive_url,
-                    inline_images=False,
+                    inline_images=True,
                 )
                 with open(saved_html_path, "w", encoding="utf-8") as f:
                     f.write(html_doc)
