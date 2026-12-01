@@ -365,7 +365,7 @@ def render_garment_html(
     font-size: 14px;
     line-height: 1.5;
   }}
-  .page {{ max-width: 1440px; margin: 0 auto; }}
+  .page {{ max-width: 1620px; margin: 0 auto; }}
 
   /* Header */
   .header {{
@@ -407,11 +407,11 @@ def render_garment_html(
   }}
   .drive-btn:hover {{ background: #4338ca; }}
 
-  /* Split Workspace: Big Left Reference Gallery + Clean Right Tabbed Dashboard */
+  /* Split Workspace: Compact Left Reference Gallery + 3-Column Right Tabbed Dashboard (= 4 Columns Total) */
   .workspace {{
     display: grid;
-    grid-template-columns: 410px minmax(0, 1fr);
-    gap: 18px;
+    grid-template-columns: 310px minmax(0, 1fr);
+    gap: 14px;
     align-items: start;
   }}
   @media (max-width: 1024px) {{
@@ -435,7 +435,7 @@ def render_garment_html(
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 14px;
-    padding: 18px;
+    padding: 15px 16px;
     box-shadow: 0 1px 3px rgba(15,23,42,0.04);
   }}
   .card-title {{
@@ -666,6 +666,9 @@ def render_garment_html(
 
   .grid-2 {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }}
   @media (max-width: 900px) {{ .grid-2 {{ grid-template-columns: 1fr; }} }}
+  .grid-3 {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }}
+  @media (max-width: 1200px) {{ .grid-3 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  @media (max-width: 860px) {{ .grid-3 {{ grid-template-columns: 1fr; }} }}
 
   /* Color Swatches */
   .section-sub {{ font-size: 0.75rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 12px 0 6px 0; }}
@@ -874,9 +877,9 @@ def render_garment_html(
         <button type="button" class="tab-btn" onclick="openTab(event, 'tab-json')">Raw JSON &amp; Drive</button>
       </nav>
 
-      <!-- TAB 1: UNIFIED OVERVIEW + ACCESSORIES & BEAUTY -->
+      <!-- TAB 1: UNIFIED 3-COL RIGHT (+1 LEFT = 4 COLUMNS) -->
       <section id="tab-overview" class="tab-pane active">
-        <div class="grid-2">
+        <div class="grid-3">
           <div class="card">
             <div class="card-title">Garment Summary</div>
             <div class="kv-row"><span>Name</span><span>{_esc(garment.get('name'))}</span></div>
@@ -902,20 +905,15 @@ def render_garment_html(
             {_render_single_color_pill("Accent Color", background.get("accent_color"))}
             {''.join(bg_obj_chips)}
           </div>
-        </div>
 
-        <div class="grid-2">
           <div class="card">
-            <div class="card-title">Accessories</div>
+            <div class="card-title">Accessories, Makeup &amp; Nails</div>
+            <div class="section-sub" style="margin-top:0;">Accessories</div>
             <div class="kv-row"><span>Style</span><span>{_esc(acc_summary.get('look'))} &bull; {_esc(acc_summary.get('style'))}</span></div>
             <div class="kv-row"><span>Weight / Metal</span><span>{_esc(acc_summary.get('weight'))} / {_esc(acc_summary.get('metal'))}</span></div>
             <div class="section-sub">Detected Items</div>
             {acc_html}
-          </div>
-
-          <div class="card">
-            <div class="card-title">Makeup &amp; Nails</div>
-            <div class="section-sub" style="margin-top:0;">Makeup</div>
+            <div class="section-sub">Makeup</div>
             {makeup_html}
             <div class="section-sub">Nails</div>
             {''.join(nails_rows)}
