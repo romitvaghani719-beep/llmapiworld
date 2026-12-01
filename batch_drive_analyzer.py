@@ -75,10 +75,15 @@ def check_existing_analysis(folder_path: str) -> Optional[str]:
 
 
 def ensure_html_for_existing_json(folder_path: str, marker: str) -> None:
-    """If a folder already has valid garment-analysis.json or photoshoot.json but lacks garment-analysis.html, generate it locally."""
+    """If a folder already has valid garment-analysis.json or photoshoot.json, generate or upgrade garment-analysis.html locally."""
     html_path = os.path.join(folder_path, "garment-analysis.html")
     if os.path.exists(html_path):
-        return
+        try:
+            with open(html_path, "r", encoding="utf-8", errors="ignore") as hf:
+                if "left-sidebar" in hf.read(4096):
+                    return
+        except Exception:
+            pass
     json_path = os.path.join(folder_path, marker)
     try:
         with open(json_path, "r", encoding="utf-8") as f:
