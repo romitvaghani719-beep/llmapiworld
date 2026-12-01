@@ -163,6 +163,19 @@ def render_garment_html(
     - RIGHT TABBED WORKSPACE: Uncluttered tabs (Overview, Shots Gallery, Accessories & Beauty, Raw JSON)
       so nothing feels text-heavy or cramped.
     """
+    if not data.get("garment") and isinstance(data.get("raw_output"), str) and data["raw_output"].strip():
+        try:
+            from .garment_engine import GarmentAnalysisEngine
+            repaired = GarmentAnalysisEngine._repair_truncated_json(data["raw_output"])
+            if isinstance(repaired, dict) and repaired.get("garment"):
+                merged = dict(repaired)
+                for keep_k in ("shots", "_meta", "id", "pack_id", "source"):
+                    if data.get(keep_k) and not merged.get(keep_k):
+                        merged[keep_k] = data[keep_k]
+                data = merged
+        except Exception:
+            pass
+
     pack_id = _esc(data.get("pack_id") or data.get("id") or "Garment Pack")
     source = _esc(data.get("source", "-"))
     gender = _esc(data.get("gender", "-"))
