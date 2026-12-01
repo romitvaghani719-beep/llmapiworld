@@ -67,12 +67,10 @@ def _render_color_bar_and_swatches(colors: Optional[List[Dict[str, Any]]], title
             pct_badge = ""
 
         swatch_items.append(
-            f"<div class='swatch-chip'>"
+            f"<div class='swatch-chip' title='{hex_code}'>"
             f"<span class='swatch-dot' style='background:{rgb_css};'></span>"
-            f"<div class='swatch-meta'>"
             f"<div class='swatch-name'>{name} {pct_badge}</div>"
-            f"<div class='swatch-code'>{hex_code}</div>"
-            f"</div></div>"
+            f"</div>"
         )
 
     bar_html = f"<div class='color-bar'>{''.join(bar_segments)}</div>" if bar_segments else ""
@@ -101,8 +99,8 @@ def _render_single_color_pill(label: str, color_obj: Optional[Dict[str, Any]], i
     prefix = f"<span class='desc-muted'>{_esc(desc)} &bull; </span>" if desc else ""
     return (
         f"<div class='kv-row'><span>{_esc(label)}</span>"
-        f"<span class='inline-swatch'>{prefix}<span class='mini-dot' style='background:{rgb_css};'></span>"
-        f"<span>{cname} <small>{hex_code}</small></span></span></div>"
+        f"<span class='inline-swatch'>{prefix}<span class='mini-dot' style='background:{rgb_css};' title='{hex_code}'></span>"
+        f"<span>{cname}</span></span></div>"
     )
 
 

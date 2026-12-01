@@ -80,7 +80,8 @@ def ensure_html_for_existing_json(folder_path: str, marker: str) -> None:
     if os.path.exists(html_path):
         try:
             with open(html_path, "r", encoding="utf-8", errors="ignore") as hf:
-                if "Overview &amp; Styling" in hf.read(65536):
+                head = hf.read(65536)
+                if "Overview &amp; Styling" in head and "<div class='swatch-code'>" not in head:
                     return
         except Exception:
             pass
