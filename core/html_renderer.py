@@ -448,12 +448,16 @@ def render_garment_html(
     align-items: center;
   }}
 
-  /* Left Photo Stage & Top Thumbnails */
+  /* Left Photo Stage & Bottom Thumbnails */
+  .left-col > .card {{
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+  }}
   .thumbs-grid {{
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 6px;
-    margin: 0 0 10px 0;
+    margin: 10px 0 0 0;
   }}
   .thumb-btn {{
     background: var(--card);
@@ -470,14 +474,14 @@ def render_garment_html(
   }}
   .thumb-btn img {{
     width: 100%;
-    height: 54px;
+    height: 46px;
     object-fit: cover;
     border-radius: 6px;
     display: block;
   }}
   .thumb-cap {{
     display: block;
-    font-size: 0.66rem;
+    font-size: 0.65rem;
     color: var(--muted);
     margin-top: 2px;
     white-space: nowrap;
@@ -503,7 +507,7 @@ def render_garment_html(
   .photo-stage img {{
     width: 100%;
     height: auto;
-    max-height: 460px;
+    max-height: clamp(240px, 46vh, 380px);
     object-fit: contain;
     display: block;
     background: #ffffff;
@@ -851,7 +855,6 @@ def render_garment_html(
     <aside class="left-col">
       <div class="card">
         <div class="card-title">Garment Reference <span class="muted">{_esc(len(shot_srcs))} photos</span></div>
-        <div class="thumbs-grid">{thumbs_html}</div>
         <div class="photo-stage">
           <button type="button" class="photo-zoom-btn" onclick="openLightboxCurrent()" aria-label="Open enlarged photo view">
             <img id="mainRefImg" src="{main_src}" alt="{pack_id}" />
@@ -859,6 +862,7 @@ def render_garment_html(
           </button>
           <div id="mainRefCaption" class="photo-caption">{_esc(main_pic)} &bull; Main Reference</div>
         </div>
+        <div class="thumbs-grid">{thumbs_html}</div>
       </div>
     </aside>
 
