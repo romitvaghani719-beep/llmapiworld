@@ -148,7 +148,8 @@ Instructions:
             require_vision=True,
             preferred_provider=preferred_provider,
             temperature=0.1,
-            max_tokens=6000
+            max_tokens=6000,
+            task_label=pack_id,
         )
 
         raw_text = result["content"]

@@ -1,11 +1,15 @@
-import time
-import re
 import json
 import logging
+import os
+import re
 import threading
-import urllib.request
+import time
 import urllib.error
-from typing import List, Dict, Any, Optional, Tuple
+import urllib.request
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+from .telemetry import LiveTelemetry, shared_telemetry
 
 try:
     import httpx
@@ -16,57 +20,211 @@ except ImportError:
 logger = logging.getLogger("HermesRotator")
 logging.basicConfig(level=logging.INFO)
 
-# Standard provider configurations
-PROVIDER_CONFIGS = {
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# Standard provider configurations (all OpenAI-compatible endpoints)
+PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
     "gemini": {
+        "display_name": "Google Gemini",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "default_vision_model": "gemini-2.5-flash",
-        "default_text_model": "gemini-2.5-flash",
+        "vision_models": ["gemini-2.5-flash", "gemini-2.0-flash"],
+        "text_models": ["gemini-2.5-flash", "gemini-2.0-flash"],
         "supports_vision": True,
         "cooldown_rpm_seconds": 65,
         "cooldown_daily_seconds": 86400,
     },
     "groq": {
+        "display_name": "Groq",
         "base_url": "https://api.groq.com/openai/v1",
-        "default_vision_model": "llama-3.2-11b-vision-preview",
-        "default_text_model": "llama-3.3-70b-versatile",
+        "vision_models": [
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "meta-llama/llama-4-maverick-17b-128e-instruct",
+        ],
+        "text_models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
         "supports_vision": True,
         "cooldown_rpm_seconds": 65,
         "cooldown_daily_seconds": 86400,
     },
     "openrouter": {
+        "display_name": "OpenRouter",
         "base_url": "https://openrouter.ai/api/v1",
-        "default_vision_model": "qwen/qwen-2.5-vl-72b-instruct:free",
-        "default_text_model": "meta-llama/llama-3.3-70b-instruct:free",
+        "vision_models": [
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "nvidia/nemotron-nano-12b-v2-vl:free",
+            "qwen/qwen2.5-vl-72b-instruct:free",
+        ],
+        "text_models": [
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "qwen/qwen3-next-80b-a3b-instruct:free",
+        ],
         "supports_vision": True,
         "cooldown_rpm_seconds": 30,
         "cooldown_daily_seconds": 86400,
     },
+    "cloudflare": {
+        "display_name": "Cloudflare Workers AI",
+        "base_url_template": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+        "vision_models": [
+            "@cf/meta/llama-4-scout-17b-16e-instruct",
+            "@cf/meta/llama-3.2-11b-vision-instruct",
+        ],
+        "text_models": [
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "@cf/zai-org/glm-4.7-flash",
+        ],
+        "supports_vision": True,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "coarena": {
+        "display_name": "Coarena",
+        "base_url": "https://coarena.ai/api/v1",
+        "vision_models": [
+            "gemini-2.5-flash",
+            "claude-fable-5",
+            "gpt-4o-mini",
+        ],
+        "text_models": ["claude-fable-5", "gemini-2.5-flash"],
+        "supports_vision": True,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "infron": {
+        "display_name": "Infron AI",
+        "base_url": "https://llm.onerouter.pro/v1",
+        "vision_models": [
+            "google/gemini-2.5-flash",
+            "qwen/qwen2.5-vl-72b-instruct",
+            "openai/gpt-4o-mini",
+        ],
+        "text_models": [
+            "deepseek/deepseek-v4-flash:free",
+            "deepseek/deepseek-chat",
+        ],
+        "supports_vision": True,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "requesty": {
+        "display_name": "Requesty",
+        "base_url": "https://router.requesty.ai/v1",
+        "vision_models": [
+            "google/gemini-2.5-flash",
+            "openai/gpt-4o-mini",
+            "google/gemma-3-27b-it",
+        ],
+        "text_models": [
+            "google/gemini-2.5-flash",
+            "openai/gpt-4o-mini",
+        ],
+        "supports_vision": True,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "numes": {
+        "display_name": "Numes AI",
+        "base_url": "https://api.numes.ai/api/v1",
+        "vision_models": [
+            "google/gemini-2.5-flash",
+            "qwen/qwen2.5-vl-72b-instruct",
+            "openai/gpt-4o-mini",
+        ],
+        "text_models": [
+            "deepseek/deepseek-chat",
+            "meta-llama/llama-3.3-70b-instruct",
+        ],
+        "supports_vision": True,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
+    "tokenharbor": {
+        "display_name": "Token Harbor",
+        "base_url": "https://tokenharbor.ai/v1",
+        "vision_models": [
+            "gemini-2.5-flash",
+            "gpt-4o-mini",
+            "claude-3-5-sonnet",
+        ],
+        "text_models": [
+            "deepseek-v4.1-flash:free",
+            "gemini-2.5-flash",
+        ],
+        "supports_vision": True,
+        "cooldown_rpm_seconds": 60,
+        "cooldown_daily_seconds": 86400,
+    },
     "cerebras": {
+        "display_name": "Cerebras",
         "base_url": "https://api.cerebras.ai/v1",
-        "default_vision_model": None,
-        "default_text_model": "llama3.1-70b",
+        "vision_models": [],
+        "text_models": ["llama3.1-70b", "llama-3.3-70b"],
         "supports_vision": False,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
     "mistral": {
+        "display_name": "Mistral",
         "base_url": "https://api.mistral.ai/v1",
-        "default_vision_model": "pixtral-12b-2409",
-        "default_text_model": "mistral-small-latest",
+        "vision_models": ["pixtral-12b-2409"],
+        "text_models": ["mistral-small-latest"],
         "supports_vision": True,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
     "together": {
+        "display_name": "Together AI",
         "base_url": "https://api.together.xyz/v1",
-        "default_vision_model": "meta-llama/Llama-Vision-Free",
-        "default_text_model": "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
+        "vision_models": ["meta-llama/Llama-Vision-Free"],
+        "text_models": ["meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo"],
         "supports_vision": True,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
-    }
+    },
 }
+
+# Context URL hints -> provider name
+URL_PROVIDER_HINTS = {
+    "coarena.ai": "coarena",
+    "infron.ai": "infron",
+    "onerouter.pro": "infron",
+    "requesty.ai": "requesty",
+    "groq.com": "groq",
+    "numes.ai": "numes",
+    "tokenharbor.ai": "tokenharbor",
+    "cloudflare.com": "cloudflare",
+    "openrouter.ai": "openrouter",
+    "generativelanguage.googleapis.com": "gemini",
+    "aistudio.google.com": "gemini",
+    "cerebras.ai": "cerebras",
+    "mistral.ai": "mistral",
+    "together.xyz": "together",
+}
+
+VISION_NAME_KEYWORDS = (
+    "vision",
+    "-vl",
+    "vl-",
+    "gemini",
+    "gpt-4o",
+    "gpt-5",
+    "gpt-6",
+    "claude-3",
+    "claude-4",
+    "claude-fable",
+    "llama-4",
+    "gemma-3",
+    "gemma-4",
+    "pixtral",
+    "qwen2.5-vl",
+    "qwen3-vl",
+    "omni",
+    "multimodal",
+)
+
 
 class KeyRecord:
     def __init__(self, key_id: str, provider: str, api_key: str, supports_vision: bool = True):
@@ -79,12 +237,14 @@ class KeyRecord:
         self.total_requests = 0
         self.successful_requests = 0
         self.failed_requests = 0
+        self.tokens_used = 0
         self.in_flight = 0
+        self.last_model: Optional[str] = None
         self.last_used: Optional[float] = None
         self.last_error: Optional[str] = None
 
     def is_available(self, require_vision: bool = False) -> bool:
-        if self.status == "disabled" or self.status == "exhausted":
+        if self.status in ("disabled", "exhausted"):
             return False
         if require_vision and not self.supports_vision:
             return False
@@ -96,27 +256,36 @@ class KeyRecord:
             return False
         return True
 
-    def mark_cooldown(self, seconds: int, reason: str = "Rate Limit (RPM/TPM)"):
+    def mark_cooldown(self, seconds: int, reason: str = "Rate Limit (RPM/TPM)") -> None:
         self.status = "cooldown"
         self.cooldown_until = time.time() + seconds
+        self.failed_requests += 1
+        self.total_requests += 1
+        self.last_used = time.time()
         self.last_error = f"{reason} (cooldown {seconds}s)"
-        logger.warning(f"Key [{self.provider}:{self.masked_key}] marked COOLDOWN for {seconds}s: {reason}")
+        logger.warning(f"Key [{self.provider}:{self.masked_key}] COOLDOWN {seconds}s: {reason}")
 
-    def mark_exhausted(self, reason: str = "Daily Quota Depleted"):
+    def mark_exhausted(self, reason: str = "Daily Quota Depleted") -> None:
         self.status = "exhausted"
         self.cooldown_until = time.time() + 86400
+        self.failed_requests += 1
+        self.total_requests += 1
+        self.last_used = time.time()
         self.last_error = reason
-        logger.error(f"Key [{self.provider}:{self.masked_key}] marked EXHAUSTED: {reason}")
+        logger.error(f"Key [{self.provider}:{self.masked_key}] EXHAUSTED: {reason}")
 
-    def mark_success(self):
+    def mark_success(self, model_name: Optional[str] = None, tokens: int = 0) -> None:
         self.status = "active"
         self.cooldown_until = None
         self.total_requests += 1
         self.successful_requests += 1
+        self.tokens_used += max(0, tokens)
+        if model_name:
+            self.last_model = model_name
         self.last_used = time.time()
         self.last_error = None
 
-    def mark_failure(self, error_msg: str):
+    def mark_failure(self, error_msg: str) -> None:
         self.total_requests += 1
         self.failed_requests += 1
         self.last_used = time.time()
@@ -125,9 +294,14 @@ class KeyRecord:
     @property
     def masked_key(self) -> str:
         k = self.api_key
-        if len(k) <= 8:
+        # If Cloudflare account_id:token, mask the token part
+        if self.provider == "cloudflare" and ":" in k:
+            acct, tok = k.split(":", 1)
+            tok_mask = f"{tok[:5]}...{tok[-4:]}" if len(tok) > 9 else "***"
+            return f"{acct[:6]}..:{tok_mask}"
+        if len(k) <= 10:
             return "***"
-        return f"{k[:4]}...{k[-4:]}"
+        return f"{k[:6]}...{k[-4:]}"
 
     def to_dict(self) -> Dict[str, Any]:
         cooldown_remaining = max(0, int(self.cooldown_until - time.time())) if self.cooldown_until else 0
@@ -137,89 +311,367 @@ class KeyRecord:
             "masked_key": self.masked_key,
             "status": self.status,
             "supports_vision": self.supports_vision,
+            "in_flight": self.in_flight,
             "cooldown_remaining_sec": cooldown_remaining,
             "total_requests": self.total_requests,
             "successful_requests": self.successful_requests,
             "failed_requests": self.failed_requests,
+            "tokens_used": self.tokens_used,
+            "last_model": self.last_model or "-",
             "last_used": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.last_used)) if self.last_used else "Never",
-            "last_error": self.last_error or ""
+            "last_error": self.last_error or "",
         }
 
+
 class MultiKeyRotator:
-    def __init__(self, storage_path: str = "data/keys.json"):
+    def __init__(
+        self,
+        storage_path: str = "data/keys.json",
+        telemetry: Optional[LiveTelemetry] = None,
+    ):
         self.storage_path = storage_path
+        self.telemetry = telemetry or shared_telemetry
         self._lock = threading.Lock()
         self.keys: List[KeyRecord] = []
+        self.discovered_models: Dict[str, Dict[str, List[str]]] = {}
+        self.default_cloudflare_account_id: str = ""
         self._load_keys()
+
+    @staticmethod
+    def detect_provider_by_prefix(key: str, fallback_sk_provider: str = "infron") -> str:
+        k = key.strip()
+        if k.startswith("AIza"):
+            return "gemini"
+        if k.startswith("gsk_"):
+            return "groq"
+        if k.startswith("sk-or-"):
+            return "openrouter"
+        if k.startswith("sk-numes-"):
+            return "numes"
+        if k.startswith("rqsty-sk-"):
+            return "requesty"
+        if k.startswith("coa_"):
+            return "coarena"
+        if k.startswith("thk_"):
+            return "tokenharbor"
+        if k.startswith("cfut_") or re.match(r"^[0-9a-f]{32}:", k, re.I):
+            return "cloudflare"
+        if k.startswith("csk-"):
+            return "cerebras"
+        if k.startswith("sk-"):
+            return fallback_sk_provider
+        return "openrouter"
+
+    @staticmethod
+    def _is_likely_api_key(token: str) -> bool:
+        t = token.strip()
+        if len(t) < 16 or " " in t:
+            return False
+        if t.startswith(("http://", "https://", "curl", "-", "{", "}", "[", "]", "#")):
+            return False
+        known_prefixes = ("AIza", "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "csk-")
+        if t.startswith(known_prefixes):
+            return True
+        # account_id:token format
+        if ":" in t and len(t.split(":", 1)[1]) >= 16:
+            return True
+        return False
+
+    def _resolve_endpoint_and_auth(self, key_record: KeyRecord) -> Tuple[str, str]:
+        """Returns (base_url, bearer_token) for a given KeyRecord."""
+        cfg = PROVIDER_CONFIGS.get(key_record.provider, PROVIDER_CONFIGS["openrouter"])
+        raw_key = key_record.api_key
+
+        if key_record.provider == "cloudflare":
+            if ":" in raw_key:
+                account_id, token = raw_key.split(":", 1)
+            else:
+                account_id = self.default_cloudflare_account_id
+                token = raw_key
+            if not account_id:
+                raise ValueError(
+                    "Cloudflare key requires 'account_id:api_token' format or Default Cloudflare Account ID set."
+                )
+            base_url = cfg["base_url_template"].format(account_id=account_id.strip())
+            return base_url.rstrip("/"), token.strip()
+
+        return cfg["base_url"].rstrip("/"), raw_key
 
     def add_key(self, provider: str, api_key: str, supports_vision: Optional[bool] = None) -> KeyRecord:
         with self._lock:
-            provider = provider.lower().strip()
-            api_key = api_key.strip()
-            if not api_key:
-                raise ValueError("API key cannot be empty.")
-            
-            # Check duplicate
-            for k in self.keys:
-                if k.api_key == api_key:
-                    return k
+            return self._add_key_unlocked(provider, api_key, supports_vision)
 
-            cfg = PROVIDER_CONFIGS.get(provider, {})
-            vision = supports_vision if supports_vision is not None else cfg.get("supports_vision", True)
-            key_id = f"{provider}_{len(self.keys)+1}_{int(time.time()*1000)%10000}"
-            rec = KeyRecord(key_id=key_id, provider=provider, api_key=api_key, supports_vision=vision)
-            self.keys.append(rec)
-            self._save_keys_unlocked()
-            return rec
+    def _add_key_unlocked(
+        self, provider: str, api_key: str, supports_vision: Optional[bool] = None
+    ) -> KeyRecord:
+        provider = provider.lower().strip()
+        api_key = api_key.strip()
+        if not api_key:
+            raise ValueError("API key cannot be empty.")
 
-    def bulk_import_keys(self, raw_text: str) -> int:
+        # Normalize Cloudflare token if default account_id is available
+        if provider == "cloudflare" and ":" not in api_key and self.default_cloudflare_account_id:
+            api_key = f"{self.default_cloudflare_account_id}:{api_key}"
+
+        for k in self.keys:
+            if k.api_key == api_key and k.provider == provider:
+                return k
+
+        cfg = PROVIDER_CONFIGS.get(provider, {})
+        vision = supports_vision if supports_vision is not None else cfg.get("supports_vision", True)
+        key_id = f"{provider}_{len(self.keys) + 1}_{int(time.time() * 1000) % 10000}"
+        rec = KeyRecord(key_id=key_id, provider=provider, api_key=api_key, supports_vision=vision)
+        self.keys.append(rec)
+        self._save_keys_unlocked()
+        return rec
+
+    def bulk_import_keys(
+        self,
+        raw_text: str,
+        default_cf_account_id: str = "",
+        generic_sk_provider: str = "infron",
+    ) -> int:
         """
-        Parses bulk keys from multi-line text.
+        Intelligently parses bulk keys from multi-line text, mixed pastes, URLs, or provider:key lines.
         """
         added_count = 0
         lines = raw_text.strip().splitlines()
+        context_provider: Optional[str] = None
+        cf_account_id = default_cf_account_id.strip() or self.default_cloudflare_account_id
+        expecting_cf_account_next = False
+
         with self._lock:
-            for line in lines:
-                line = line.strip()
+            if cf_account_id:
+                self.default_cloudflare_account_id = cf_account_id
+
+            for raw_line in lines:
+                line = raw_line.strip().strip('"').strip("'").rstrip(",")
                 if not line or line.startswith("#"):
                     continue
 
-                provider = None
-                key = None
+                # Ignore curl command noise except extracting cfut_ or account_id hints
+                if line.lower().startswith(("curl ", "-h ", "--header")):
+                    cf_url_match = re.search(r"dash\.cloudflare\.com/([0-9a-f]{32})", line, re.I)
+                    if cf_url_match:
+                        cf_account_id = cf_url_match.group(1)
+                        self.default_cloudflare_account_id = cf_account_id
+                    continue
 
-                if ":" in line and not line.startswith("http"):
-                    parts = line.split(":", 1)
-                    provider = parts[0].strip().lower()
-                    key = parts[1].strip()
-                else:
+                # Check if line declares a Cloudflare Account ID header
+                if line.lower() in ("account id", "account_id", "cloudflare account id"):
+                    expecting_cf_account_next = True
+                    continue
+
+                if expecting_cf_account_next and re.match(r"^[0-9a-f]{32}$", line, re.I):
+                    cf_account_id = line
+                    self.default_cloudflare_account_id = cf_account_id
+                    expecting_cf_account_next = False
+                    continue
+                expecting_cf_account_next = False
+
+                # Detect URL context lines (e.g. https://infron.ai/onboarding)
+                if line.startswith(("http://", "https://")):
+                    lower_url = line.lower()
+                    for domain, pname in URL_PROVIDER_HINTS.items():
+                        if domain in lower_url:
+                            context_provider = pname
+                            break
+                    cf_match = re.search(r"dash\.cloudflare\.com/([0-9a-f]{32})", line, re.I)
+                    if cf_match:
+                        cf_account_id = cf_match.group(1)
+                        self.default_cloudflare_account_id = cf_account_id
+                    continue
+
+                # Detect explicit "provider:key" or "cloudflare:account_id:token"
+                provider: Optional[str] = None
+                key: Optional[str] = None
+
+                if ":" in line:
+                    first, rest = line.split(":", 1)
+                    first_clean = first.strip().lower()
+                    if first_clean in PROVIDER_CONFIGS:
+                        provider = first_clean
+                        key = rest.strip()
+                    elif re.match(r"^[0-9a-f]{32}$", first.strip(), re.I):
+                        provider = "cloudflare"
+                        key = line
+                if not key:
+                    if not self._is_likely_api_key(line):
+                        continue
                     key = line
-                    # Auto detect provider
-                    if key.startswith("AIzaSy"):
-                        provider = "gemini"
-                    elif key.startswith("gsk_"):
-                        provider = "groq"
-                    elif key.startswith("sk-or-"):
-                        provider = "openrouter"
-                    elif key.startswith("csk-"):
-                        provider = "cerebras"
+                    # Prefix detection takes priority over URL context unless generic sk-
+                    detected = self.detect_provider_by_prefix(key, fallback_sk_provider=context_provider or generic_sk_provider)
+                    provider = detected
+
+                if provider == "cloudflare" and ":" not in key:
+                    if cf_account_id:
+                        key = f"{cf_account_id}:{key}"
                     else:
-                        provider = "openrouter"
+                        logger.warning("Skipping Cloudflare token without Account ID")
+                        continue
 
                 if provider and key:
-                    exists = any(k.api_key == key for k in self.keys)
+                    exists = any(k.api_key == key and k.provider == provider for k in self.keys)
                     if not exists:
-                        cfg = PROVIDER_CONFIGS.get(provider, {})
-                        key_id = f"{provider}_{len(self.keys)+1}_{int(time.time()*1000)%10000}"
-                        rec = KeyRecord(key_id=key_id, provider=provider, api_key=key, supports_vision=cfg.get("supports_vision", True))
-                        self.keys.append(rec)
+                        self._add_key_unlocked(provider=provider, api_key=key)
                         added_count += 1
 
             self._save_keys_unlocked()
         return added_count
 
-    def select_next_key(self, require_vision: bool = False, preferred_provider: Optional[str] = None) -> Optional[KeyRecord]:
+    def _get_candidate_models(self, provider: str, require_vision: bool, override_model: Optional[str] = None) -> List[str]:
+        if override_model:
+            return [override_model]
+
+        cfg = PROVIDER_CONFIGS.get(provider, PROVIDER_CONFIGS["openrouter"])
+        discovered = self.discovered_models.get(provider, {})
+
+        if require_vision:
+            models = list(discovered.get("vision", [])) + list(cfg.get("vision_models", []))
+        else:
+            models = list(discovered.get("text", [])) + list(cfg.get("text_models", []))
+
+        # Deduplicate while preserving order
+        seen = set()
+        unique = []
+        for m in models:
+            if m and m not in seen:
+                seen.add(m)
+                unique.append(m)
+        return unique or ["gpt-4o-mini"]
+
+    def _http_get_json(self, url: str, headers: Dict[str, str], timeout: float = 15.0) -> Tuple[int, Any, str]:
+        if HAS_HTTPX:
+            with httpx.Client(timeout=timeout) as client:
+                resp = client.get(url, headers=headers)
+                if resp.status_code == 200:
+                    return 200, resp.json(), ""
+                return resp.status_code, None, resp.text
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8")), ""
+        except urllib.error.HTTPError as he:
+            return he.code, None, he.read().decode("utf-8", errors="replace")
+
+    def _http_post_json(
+        self, url: str, headers: Dict[str, str], payload: Dict[str, Any], timeout: float = 90.0
+    ) -> Tuple[int, Any, str]:
+        if HAS_HTTPX:
+            with httpx.Client(timeout=timeout) as client:
+                resp = client.post(url, headers=headers, json=payload)
+                if resp.status_code == 200:
+                    return 200, resp.json(), ""
+                return resp.status_code, None, resp.text
+        req_data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=req_data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8")), ""
+        except urllib.error.HTTPError as he:
+            return he.code, None, he.read().decode("utf-8", errors="replace")
+
+    def probe_provider_models(self, key_record: KeyRecord) -> Dict[str, Any]:
         """
-        Selects the best available key using round-robin, in-flight load balancing, and usage metrics.
+        Tests key connectivity against the provider's /models endpoint and caches
+        discovered vision/free models.
+        """
+        try:
+            base_url, token = self._resolve_endpoint_and_auth(key_record)
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "User-Agent": DEFAULT_USER_AGENT,
+            }
+            if key_record.provider == "cloudflare":
+                acct_id = key_record.api_key.split(":", 1)[0]
+                models_url = f"https://api.cloudflare.com/client/v4/accounts/{acct_id}/ai/models/search?per_page=50"
+            else:
+                models_url = f"{base_url}/models"
+
+            status, data, err = self._http_get_json(models_url, headers, timeout=15.0)
+            if status != 200 or not data:
+                return {"ok": False, "status": status, "error": err[:200], "vision_models": [], "text_models": []}
+
+            raw_items = data.get("data") or data.get("result") or []
+            vision_found: List[str] = []
+            text_found: List[str] = []
+
+            for item in raw_items:
+                mid = item.get("id") or item.get("name") or ""
+                if not mid:
+                    continue
+                arch = item.get("architecture") or {}
+                modalities = arch.get("input_modalities") or []
+                is_vision = (
+                    "image" in modalities
+                    or any(kw in mid.lower() for kw in VISION_NAME_KEYWORDS)
+                )
+                # Prefer :free models first on aggregators
+                is_free = ":free" in mid.lower() or "free" in mid.lower()
+                if is_vision:
+                    if is_free:
+                        vision_found.insert(0, mid)
+                    else:
+                        vision_found.append(mid)
+                else:
+                    if is_free:
+                        text_found.insert(0, mid)
+                    else:
+                        text_found.append(mid)
+
+            with self._lock:
+                self.discovered_models[key_record.provider] = {
+                    "vision": vision_found[:12],
+                    "text": text_found[:12],
+                }
+                if key_record.status == "disabled":
+                    key_record.status = "active"
+                    key_record.last_error = None
+                self._save_keys_unlocked()
+
+            return {
+                "ok": True,
+                "status": 200,
+                "total_models": len(raw_items),
+                "vision_models": vision_found[:8],
+                "text_models": text_found[:8],
+            }
+        except Exception as e:
+            return {"ok": False, "status": 0, "error": str(e), "vision_models": [], "text_models": []}
+
+    def health_check_providers(self) -> List[Dict[str, Any]]:
+        """Probes one active/testable key per provider and returns health + discovered models."""
+        seen_providers = set()
+        results = []
+        with self._lock:
+            sample_keys = []
+            for k in self.keys:
+                if k.provider not in seen_providers:
+                    seen_providers.add(k.provider)
+                    sample_keys.append(k)
+
+        for k in sample_keys:
+            res = self.probe_provider_models(k)
+            results.append(
+                {
+                    "provider": k.provider.upper(),
+                    "sample_key": k.masked_key,
+                    "reachable": res["ok"],
+                    "status": res["status"],
+                    "vision_models": ", ".join(res.get("vision_models", [])[:3]) or "(using defaults)",
+                    "error": res.get("error", ""),
+                }
+            )
+        return results
+
+    def select_next_key(
+        self,
+        require_vision: bool = False,
+        preferred_provider: Optional[str] = None,
+        exclude_key_ids: Optional[set] = None,
+    ) -> Optional[KeyRecord]:
+        """
+        Selects the best available key using in-flight balancing, least-used sorting, and round-robin.
         """
         with self._lock:
             now = time.time()
@@ -228,7 +680,12 @@ class MultiKeyRotator:
                     k.status = "active"
                     k.cooldown_until = None
 
-            candidates = [k for k in self.keys if k.is_available(require_vision=require_vision)]
+            candidates = [
+                k
+                for k in self.keys
+                if k.is_available(require_vision=require_vision)
+                and (not exclude_key_ids or k.key_id not in exclude_key_ids)
+            ]
             if not candidates:
                 return None
 
@@ -237,14 +694,25 @@ class MultiKeyRotator:
                 if pref_candidates:
                     candidates = pref_candidates
 
-            # Multi-worker load balancing:
-            # 1. Prefer keys with 0 in-flight requests
-            # 2. Prefer keys with lowest total requests
-            # 3. Prefer keys used furthest in the past
             candidates.sort(key=lambda k: (k.in_flight, k.total_requests, k.last_used or 0))
             chosen = candidates[0]
             chosen.in_flight += 1
             return chosen
+
+    @staticmethod
+    def _normalize_messages_for_provider(provider: str, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Ensures message format matches provider constraints (e.g. Cloudflare system/assistant strings)."""
+        if provider != "cloudflare":
+            return messages
+        normalized = []
+        for m in messages:
+            content = m.get("content")
+            if m.get("role") != "user" and isinstance(content, list):
+                text_parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+                normalized.append({**m, "content": "\n".join(text_parts)})
+            else:
+                normalized.append(m)
+        return normalized
 
     def execute_chat_completion(
         self,
@@ -255,234 +723,363 @@ class MultiKeyRotator:
         temperature: float = 0.2,
         max_tokens: int = 4096,
         response_format: Optional[Dict[str, Any]] = None,
-        max_rotation_attempts: int = 15
+        max_rotation_attempts: int = 25,
+        task_label: str = "chat",
     ) -> Dict[str, Any]:
         """
-        Dispatches request through rotating key pool.
-        Preserves session context across 429/quota retries.
+        Dispatches request through rotating multi-provider key pool.
+        Preserves session context across 429/quota retries and auto-falls back across models.
         """
         attempts = 0
         tried_keys = set()
         last_error_details = ""
+        task_id = f"{task_label}_{uuid.uuid4().hex[:6]}"
+        last_provider = preferred_provider or "auto"
+        last_masked = "-"
+        last_model = model or "-"
 
         while attempts < max_rotation_attempts:
-            key_record = self.select_next_key(require_vision=require_vision, preferred_provider=preferred_provider)
+            key_record = self.select_next_key(
+                require_vision=require_vision,
+                preferred_provider=preferred_provider,
+                exclude_key_ids=tried_keys,
+            )
             if not key_record:
-                # If preferred provider has no active keys, fallback to any available provider
                 if preferred_provider:
                     preferred_provider = None
                     continue
+                if tried_keys:
+                    # All keys tried once in this loop
+                    break
                 raise RuntimeError(
                     f"All available keys ({len(self.keys)}) are currently exhausted or on cooldown. "
                     f"Last error: {last_error_details}"
                 )
 
-            if key_record.key_id in tried_keys and len(tried_keys) >= len([k for k in self.keys if k.is_available(require_vision)]):
-                # Tried all available keys
-                break
-
             tried_keys.add(key_record.key_id)
             attempts += 1
-
-            provider_cfg = PROVIDER_CONFIGS.get(key_record.provider, PROVIDER_CONFIGS["openrouter"])
-            base_url = provider_cfg["base_url"].rstrip("/") + "/chat/completions"
-            target_model = model or (provider_cfg["default_vision_model"] if require_vision else provider_cfg["default_text_model"])
-
-            headers = {
-                "Authorization": f"Bearer {key_record.api_key}",
-                "Content-Type": "application/json",
-            }
-            if key_record.provider == "openrouter":
-                headers["HTTP-Referer"] = "https://github.com/nousresearch/hermes-agent"
-                headers["X-Title"] = "Hermes-Garment-Agent"
-
-            payload: Dict[str, Any] = {
-                "model": target_model,
-                "messages": messages,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-            }
-            if response_format:
-                payload["response_format"] = response_format
+            last_provider = key_record.provider
+            last_masked = key_record.masked_key
 
             try:
-                try:
-                    logger.info(f"Dispatching turn to [{key_record.provider}:{key_record.masked_key}] using model '{target_model}'")
-                    status_code = 0
-                    error_body = ""
-                    data = None
+                base_url, bearer_token = self._resolve_endpoint_and_auth(key_record)
+            except Exception as cfg_err:
+                with self._lock:
+                    key_record.in_flight = max(0, key_record.in_flight - 1)
+                    key_record.status = "disabled"
+                    key_record.last_error = str(cfg_err)
+                    self._save_keys_unlocked()
+                last_error_details = str(cfg_err)
+                continue
 
-                    if HAS_HTTPX:
-                        with httpx.Client(timeout=60.0) as client:
-                            resp = client.post(base_url, headers=headers, json=payload)
-                            status_code = resp.status_code
-                            if status_code == 200:
-                                data = resp.json()
-                            else:
-                                error_body = resp.text
-                    else:
-                        req_data = json.dumps(payload).encode("utf-8")
-                        req = urllib.request.Request(base_url, data=req_data, headers=headers, method="POST")
-                        try:
-                            with urllib.request.urlopen(req, timeout=60) as resp:
-                                status_code = resp.status
-                                data = json.loads(resp.read().decode("utf-8"))
-                        except urllib.error.HTTPError as he:
-                            status_code = he.code
-                            error_body = he.read().decode("utf-8", errors="replace")
+            endpoint_url = f"{base_url}/chat/completions"
+            provider_cfg = PROVIDER_CONFIGS.get(key_record.provider, PROVIDER_CONFIGS["openrouter"])
+            candidate_models = self._get_candidate_models(key_record.provider, require_vision, override_model=model)
+            norm_messages = self._normalize_messages_for_provider(key_record.provider, messages)
+
+            headers = {
+                "Authorization": f"Bearer {bearer_token}",
+                "Content-Type": "application/json",
+                "User-Agent": DEFAULT_USER_AGENT,
+            }
+            if key_record.provider == "openrouter":
+                headers["HTTP-Referer"] = "https://github.com/romitvaghani719-beep/llmapiworld"
+                headers["X-Title"] = "Hermes-Garment-Agent"
+
+            try:
+                key_rotated = False
+                for target_model in candidate_models[:3]:
+                    last_model = target_model
+                    self.telemetry.start_task(
+                        task_id=task_id,
+                        pack_id=task_label,
+                        provider=key_record.provider,
+                        masked_key=key_record.masked_key,
+                        model=target_model,
+                        attempt=attempts,
+                    )
+
+                    payload: Dict[str, Any] = {
+                        "model": target_model,
+                        "messages": norm_messages,
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                    }
+                    if response_format:
+                        payload["response_format"] = response_format
+
+                    logger.info(
+                        f"[{task_label}] Dispatching to [{key_record.provider}:{key_record.masked_key}] model='{target_model}'"
+                    )
+                    status_code, data, error_body = self._http_post_json(endpoint_url, headers, payload, timeout=90.0)
 
                     if status_code == 200 and data is not None:
-                        key_record.mark_success()
-                        self.save_keys()
-                        content = data["choices"][0]["message"]["content"]
+                        choices = data.get("choices") or []
+                        content = choices[0]["message"]["content"] if choices else ""
+                        usage = data.get("usage") or {}
+                        total_tokens = int(usage.get("total_tokens") or 0)
+                        with self._lock:
+                            key_record.mark_success(model_name=target_model, tokens=total_tokens)
+                            self._save_keys_unlocked()
+
+                        self.telemetry.finish_task(
+                            task_id=task_id,
+                            success=True,
+                            provider=key_record.provider,
+                            masked_key=key_record.masked_key,
+                            model=target_model,
+                            message=f"Completed ({total_tokens} tokens)",
+                        )
                         return {
                             "content": content,
                             "key_record": key_record.to_dict(),
                             "model": target_model,
                             "raw_response": data,
-                            "attempts_used": attempts
+                            "attempts_used": attempts,
                         }
 
-                    # Handle Rate Limit / Quota Failures
                     last_error_details = f"HTTP {status_code}: {error_body[:300]}"
-                    logger.warning(f"Provider {key_record.provider} returned status {status_code}: {last_error_details}")
+                    logger.warning(
+                        f"[{task_label}] Provider {key_record.provider} returned {status_code}: {last_error_details}"
+                    )
 
                     if status_code == 429:
-                        # Check for daily exhaustion vs RPM cooldown
-                        is_daily = False
-                        if "QuotaFailure" in error_body or "PerDay" in error_body or "daily limit" in error_body.lower():
-                            is_daily = True
+                        is_daily = any(
+                            marker in error_body.lower()
+                            for marker in ("quotafailure", "perday", "daily limit", "daily free allocation", "exhausted")
+                        )
+                        with self._lock:
+                            if is_daily:
+                                key_record.mark_exhausted(reason=f"Daily Quota Exceeded ({status_code})")
+                                msg = "Daily quota exhausted -> Rotating key"
+                            else:
+                                cooldown_secs = provider_cfg.get("cooldown_rpm_seconds", 60)
+                                key_record.mark_cooldown(cooldown_secs, reason="Rate Limit 429")
+                                msg = f"429 cooldown ({cooldown_secs}s) -> Rotating key"
+                            self._save_keys_unlocked()
+                        self.telemetry.update_task_status(task_id, "ROTATING", message=msg, level="WARN")
+                        key_rotated = True
+                        break
 
-                        if is_daily:
-                            key_record.mark_exhausted(reason=f"Daily Quota Exceeded ({status_code})")
-                        else:
-                            cooldown_secs = provider_cfg.get("cooldown_rpm_seconds", 60)
-                            key_record.mark_cooldown(cooldown_secs, reason="Rate Limit 429")
-                        
-                        self.save_keys()
-                        continue  # Seamlessly try next key with exact same messages!
+                    if status_code in (401, 403):
+                        with self._lock:
+                            if any(w in error_body.lower() for w in ("quota", "credit", "insufficient", "balance")):
+                                key_record.mark_exhausted("Quota or credits exhausted")
+                                msg = "Credits/Quota exhausted -> Rotating key"
+                            else:
+                                key_record.status = "disabled"
+                                key_record.failed_requests += 1
+                                key_record.total_requests += 1
+                                key_record.last_error = f"Auth error ({status_code})"
+                                msg = f"Auth error {status_code} -> Rotating key"
+                            self._save_keys_unlocked()
+                        self.telemetry.update_task_status(task_id, "ROTATING", message=msg, level="WARN")
+                        key_rotated = True
+                        break
 
-                    elif status_code in (401, 403):
-                        if "quota" in error_body.lower() or "credit" in error_body.lower():
-                            key_record.mark_exhausted("Quota or credits exhausted")
-                        else:
-                            key_record.status = "disabled"
-                            key_record.last_error = f"Auth error ({status_code})"
-                        self.save_keys()
-                        continue
+                    if status_code in (400, 404, 422):
+                        # Possibly unsupported model ID or vision unsupported on this model; try next candidate model
+                        err_lower = error_body.lower()
+                        if any(
+                            hint in err_lower
+                            for hint in ("model", "not found", "unsupported", "image", "vision", "multimodal", "does not exist")
+                        ):
+                            self.telemetry.update_task_status(
+                                task_id,
+                                "MODEL_FALLBACK",
+                                message=f"Model '{target_model}' rejected ({status_code}), trying next model",
+                                level="WARN",
+                            )
+                            continue
+                        with self._lock:
+                            key_record.mark_failure(last_error_details)
+                            self._save_keys_unlocked()
+                        key_rotated = True
+                        break
 
-                    elif status_code >= 500:
-                        key_record.mark_cooldown(30, reason=f"Upstream server error {status_code}")
-                        self.save_keys()
-                        continue
-                    else:
-                        key_record.mark_failure(last_error_details)
-                        self.save_keys()
-                        continue
+                    if status_code >= 500:
+                        with self._lock:
+                            key_record.mark_cooldown(30, reason=f"Upstream error {status_code}")
+                            self._save_keys_unlocked()
+                        self.telemetry.update_task_status(
+                            task_id, "ROTATING", message=f"Server {status_code} -> Rotating key", level="WARN"
+                        )
+                        key_rotated = True
+                        break
 
-                except Exception as e:
-                    last_error_details = str(e)
-                    logger.error(f"Network error on key [{key_record.provider}:{key_record.masked_key}]: {e}")
-                    key_record.mark_cooldown(30, reason=f"Connection/Timeout error: {str(e)[:80]}")
-                    self.save_keys()
-                    continue
+                if not key_rotated:
+                    # All candidate models on this key failed with 400/404; cooldown briefly and rotate
+                    with self._lock:
+                        key_record.mark_cooldown(120, reason=f"No compatible model on {key_record.provider}")
+                        self._save_keys_unlocked()
+
+            except Exception as e:
+                last_error_details = str(e)
+                logger.error(f"Network error on key [{key_record.provider}:{key_record.masked_key}]: {e}")
+                with self._lock:
+                    key_record.mark_cooldown(30, reason=f"Connection error: {str(e)[:80]}")
+                    self._save_keys_unlocked()
+                self.telemetry.update_task_status(
+                    task_id, "ROTATING", message=f"Network error -> Rotating key ({str(e)[:60]})", level="WARN"
+                )
             finally:
                 with self._lock:
                     key_record.in_flight = max(0, key_record.in_flight - 1)
 
+        self.telemetry.finish_task(
+            task_id=task_id,
+            success=False,
+            provider=last_provider,
+            masked_key=last_masked,
+            model=last_model,
+            message=f"Failed after {attempts} attempts: {last_error_details[:120]}",
+        )
         raise RuntimeError(f"Failed to complete request after {attempts} attempts. Last error: {last_error_details}")
 
-    def reset_all_cooldowns(self):
-        for k in self.keys:
-            if k.status in ("cooldown", "exhausted"):
-                k.status = "active"
-                k.cooldown_until = None
-                k.last_error = None
-        self.save_keys()
+    def reset_all_cooldowns(self) -> None:
+        with self._lock:
+            for k in self.keys:
+                if k.status in ("cooldown", "exhausted", "disabled"):
+                    k.status = "active"
+                    k.cooldown_until = None
+                    k.last_error = None
+            self._save_keys_unlocked()
+
+    def clear_all_keys(self) -> None:
+        with self._lock:
+            self.keys = []
+            self._save_keys_unlocked()
 
     def get_stats(self) -> Dict[str, Any]:
-        now = time.time()
-        total = len(self.keys)
-        active = 0
-        cooldown = 0
-        exhausted = 0
-        disabled = 0
-        by_provider = {}
+        with self._lock:
+            now = time.time()
+            total = len(self.keys)
+            active = 0
+            cooldown = 0
+            exhausted = 0
+            disabled = 0
+            in_flight_total = 0
+            total_tokens = 0
+            by_provider: Dict[str, Dict[str, Any]] = {}
 
-        for k in self.keys:
-            if k.status == "cooldown" and k.cooldown_until and now >= k.cooldown_until:
-                k.status = "active"
-                k.cooldown_until = None
+            for k in self.keys:
+                if k.status == "cooldown" and k.cooldown_until and now >= k.cooldown_until:
+                    k.status = "active"
+                    k.cooldown_until = None
 
-            if k.status == "active":
-                active += 1
-            elif k.status == "cooldown":
-                cooldown += 1
-            elif k.status == "exhausted":
-                exhausted += 1
-            elif k.status == "disabled":
-                disabled += 1
+                in_flight_total += k.in_flight
+                total_tokens += k.tokens_used
 
-            prov = k.provider
-            if prov not in by_provider:
-                by_provider[prov] = {"total": 0, "active": 0, "exhausted": 0, "cooldown": 0}
-            by_provider[prov]["total"] += 1
-            if k.status in by_provider[prov]:
-                by_provider[prov][k.status] += 1
+                if k.status == "active":
+                    active += 1
+                elif k.status == "cooldown":
+                    cooldown += 1
+                elif k.status == "exhausted":
+                    exhausted += 1
+                elif k.status == "disabled":
+                    disabled += 1
 
-        return {
-            "total_keys": total,
-            "active_keys": active,
-            "cooldown_keys": cooldown,
-            "exhausted_keys": exhausted,
-            "disabled_keys": disabled,
-            "by_provider": by_provider,
-            "keys_list": [k.to_dict() for k in self.keys]
-        }
+                prov = k.provider
+                if prov not in by_provider:
+                    by_provider[prov] = {
+                        "total": 0,
+                        "active": 0,
+                        "in_flight": 0,
+                        "cooldown": 0,
+                        "exhausted": 0,
+                        "disabled": 0,
+                        "total_requests": 0,
+                        "successful_requests": 0,
+                        "failed_requests": 0,
+                        "tokens_used": 0,
+                    }
+                p = by_provider[prov]
+                p["total"] += 1
+                p["in_flight"] += k.in_flight
+                p["total_requests"] += k.total_requests
+                p["successful_requests"] += k.successful_requests
+                p["failed_requests"] += k.failed_requests
+                p["tokens_used"] += k.tokens_used
+                if k.status in p:
+                    p[k.status] += 1
 
-    def save_keys(self):
+            return {
+                "total_keys": total,
+                "active_keys": active,
+                "cooldown_keys": cooldown,
+                "exhausted_keys": exhausted,
+                "disabled_keys": disabled,
+                "in_flight_total": in_flight_total,
+                "total_tokens": total_tokens,
+                "by_provider": by_provider,
+                "discovered_models": dict(self.discovered_models),
+                "keys_list": [k.to_dict() for k in self.keys],
+            }
+
+    def save_keys(self) -> None:
         with self._lock:
             self._save_keys_unlocked()
 
-    def _save_keys_unlocked(self):
+    def _save_keys_unlocked(self) -> None:
         try:
-            data = []
-            for k in self.keys:
-                data.append({
-                    "key_id": k.key_id,
-                    "provider": k.provider,
-                    "api_key": k.api_key,
-                    "supports_vision": k.supports_vision,
-                    "status": k.status,
-                    "cooldown_until": k.cooldown_until,
-                    "total_requests": k.total_requests,
-                    "successful_requests": k.successful_requests,
-                    "failed_requests": k.failed_requests,
-                    "last_used": k.last_used,
-                    "last_error": k.last_error
-                })
-            with open(self.storage_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            os.makedirs(os.path.dirname(self.storage_path) or ".", exist_ok=True)
+            payload = {
+                "default_cloudflare_account_id": self.default_cloudflare_account_id,
+                "discovered_models": self.discovered_models,
+                "keys": [
+                    {
+                        "key_id": k.key_id,
+                        "provider": k.provider,
+                        "api_key": k.api_key,
+                        "supports_vision": k.supports_vision,
+                        "status": k.status,
+                        "cooldown_until": k.cooldown_until,
+                        "total_requests": k.total_requests,
+                        "successful_requests": k.successful_requests,
+                        "failed_requests": k.failed_requests,
+                        "tokens_used": k.tokens_used,
+                        "last_model": k.last_model,
+                        "last_used": k.last_used,
+                        "last_error": k.last_error,
+                    }
+                    for k in self.keys
+                ],
+            }
+            tmp_path = f"{self.storage_path}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+            os.replace(tmp_path, self.storage_path)
         except Exception as e:
             logger.error(f"Failed to persist keys to {self.storage_path}: {e}")
 
-    def _load_keys(self):
+    def _load_keys(self) -> None:
         try:
             with open(self.storage_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                raw = json.load(f)
+
+            # Support both legacy list format and dict format
+            if isinstance(raw, list):
+                items = raw
+            else:
+                self.default_cloudflare_account_id = raw.get("default_cloudflare_account_id", "")
+                self.discovered_models = raw.get("discovered_models", {})
+                items = raw.get("keys", [])
+
             self.keys = []
-            for item in data:
+            for item in items:
                 rec = KeyRecord(
                     key_id=item["key_id"],
                     provider=item["provider"],
                     api_key=item["api_key"],
-                    supports_vision=item.get("supports_vision", True)
+                    supports_vision=item.get("supports_vision", True),
                 )
                 rec.status = item.get("status", "active")
                 rec.cooldown_until = item.get("cooldown_until")
                 rec.total_requests = item.get("total_requests", 0)
                 rec.successful_requests = item.get("successful_requests", 0)
                 rec.failed_requests = item.get("failed_requests", 0)
+                rec.tokens_used = item.get("tokens_used", 0)
+                rec.last_model = item.get("last_model")
                 rec.last_used = item.get("last_used")
                 rec.last_error = item.get("last_error")
                 self.keys.append(rec)

@@ -7,7 +7,8 @@
 
 ## 🌟 Key Highlights
 
-- **100+ Free API Key Rotator**: Seamlessly manages massive pools of keys across **Google Gemini Free Tier**, **Groq**, **OpenRouter**, **Cerebras**, **Mistral**, and **Together AI**.
+- **100+ Free API Key Rotator**: Seamlessly manages massive pools of keys across **Coarena**, **Infron AI**, **Requesty**, **Groq**, **Numes AI**, **Token Harbor**, **Cloudflare Workers AI**, **OpenRouter**, **Google Gemini**, **Cerebras**, **Mistral**, and **Together AI**.
+- **Real-Time Live Monitor Dashboard**: Watch in real time which garment pack is currently running on which provider, masked key, and model, alongside per-provider success/fail/cooldown/exhaustion counters and a live rotation event feed.
 - **Context-Preserving Failover**: When an API key hits rate limits (RPM/TPM) or daily exhaustion (RPD), the request is automatically retried on the next available key **without losing conversation history, session memory, or image context**.
 - **Multi-Image Google Drive Pack Analyzer**:
   - Automatically scans garment folders (e.g. `sudathi saree images/0008_70485S163`) containing multiple shots (`..._1.jpg`, `..._2.jpg`, `..._6.jpg`, etc.).

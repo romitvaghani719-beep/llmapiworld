@@ -160,7 +160,8 @@ class GarmentAnalysisEngine:
             messages=messages,
             require_vision=True,
             preferred_provider=preferred_provider,
-            temperature=0.1
+            temperature=0.1,
+            task_label=f"single_{session_id}",
         )
 
         raw_content = response_result["content"]

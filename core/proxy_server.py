@@ -6,7 +6,8 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .rotator import MultiKeyRotator
+from .rotator import MultiKeyRotator, PROVIDER_CONFIGS
+from .telemetry import shared_telemetry
 
 logger = logging.getLogger("HermesProxy")
 
@@ -35,6 +36,10 @@ def create_proxy_app(rotator: MultiKeyRotator) -> FastAPI:
     def get_stats():
         return rotator.get_stats()
 
+    @app.get("/telemetry")
+    def get_telemetry():
+        return shared_telemetry.get_snapshot()
+
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
         try:
@@ -62,12 +67,13 @@ def create_proxy_app(rotator: MultiKeyRotator) -> FastAPI:
                         break
 
         preferred_provider = None
-        if "gemini" in model.lower():
-            preferred_provider = "gemini"
-        elif "groq" in model.lower() or "llama" in model.lower():
-            preferred_provider = "groq"
-        elif "openrouter" in model.lower():
-            preferred_provider = "openrouter"
+        model_lower = model.lower()
+        for pname in PROVIDER_CONFIGS:
+            if pname in model_lower:
+                preferred_provider = pname
+                break
+        if not preferred_provider and model_lower.startswith("@cf/"):
+            preferred_provider = "cloudflare"
 
         try:
             result = rotator.execute_chat_completion(
