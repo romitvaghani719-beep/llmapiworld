@@ -18,7 +18,38 @@ except ImportError:
     HAS_HTTPX = False
 
 logger = logging.getLogger("HermesRotator")
-logging.basicConfig(level=logging.INFO)
+
+for _noisy_logger in (
+    "httpx",
+    "httpcore",
+    "urllib3",
+    "uvicorn",
+    "uvicorn.access",
+    "uvicorn.error",
+    "numexpr",
+    "gradio",
+    "huggingface_hub",
+):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
+
+
+def _summarize_http_error(status_code: int, error_body: str) -> str:
+    raw = (error_body or "").strip()
+    low = raw.lower()
+    if "<html" in low or "<!doctype" in low:
+        return f"HTTP {status_code}: Upstream HTML error page"
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            err_obj = parsed.get("error")
+            msg = err_obj.get("message") if isinstance(err_obj, dict) else parsed.get("message")
+            if msg:
+                clean_msg = re.sub(r"\s+", " ", str(msg)).strip()
+                return f"HTTP {status_code}: {clean_msg[:110]}"
+    except Exception:
+        pass
+    clean_raw = re.sub(r"\s+", " ", raw).strip()
+    return f"HTTP {status_code}: {clean_raw[:110]}" if clean_raw else f"HTTP {status_code}"
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -967,6 +998,7 @@ class MultiKeyRotator:
 
             try:
                 key_rotated = False
+                last_status_code = 0
                 for target_model in candidate_models[:3]:
                     last_model = target_model
                     self.telemetry.start_task(
@@ -987,10 +1019,11 @@ class MultiKeyRotator:
                     if response_format:
                         payload["response_format"] = response_format
 
-                    logger.info(
+                    logger.debug(
                         f"[{task_label}] Dispatching to [{key_record.provider}:{key_record.masked_key}] model='{target_model}'"
                     )
                     status_code, data, error_body = self._http_post_json(endpoint_url, headers, payload, timeout=90.0)
+                    last_status_code = status_code
 
                     if status_code == 200 and data is not None:
                         choices = data.get("choices") or []
@@ -1017,9 +1050,9 @@ class MultiKeyRotator:
                             "attempts_used": attempts,
                         }
 
-                    last_error_details = f"HTTP {status_code}: {error_body[:300]}"
-                    logger.warning(
-                        f"[{task_label}] Provider {key_record.provider} returned {status_code}: {last_error_details}"
+                    last_error_details = _summarize_http_error(status_code, error_body)
+                    logger.debug(
+                        f"[{task_label}] {key_record.provider} ({target_model}) -> {last_error_details}"
                     )
 
                     if status_code == 429:
@@ -1036,6 +1069,7 @@ class MultiKeyRotator:
                                 key_record.mark_cooldown(cooldown_secs, reason="Rate Limit 429")
                                 msg = f"429 cooldown ({cooldown_secs}s) -> Rotating key"
                             self._save_keys_unlocked()
+                        logger.warning(f"[{task_label}] {key_record.provider}:{key_record.masked_key} {msg}")
                         self.telemetry.update_task_status(task_id, "ROTATING", message=msg, level="WARN")
                         key_rotated = True
                         break
@@ -1071,6 +1105,7 @@ class MultiKeyRotator:
                                 key_record.last_error = f"Auth error ({status_code})"
                                 msg = f"Auth error {status_code} -> Rotating key"
                             self._save_keys_unlocked()
+                        logger.warning(f"[{task_label}] {key_record.provider}:{key_record.masked_key} {msg}")
                         self.telemetry.update_task_status(task_id, "ROTATING", message=msg, level="WARN")
                         key_rotated = True
                         break
@@ -1099,6 +1134,7 @@ class MultiKeyRotator:
                         with self._lock:
                             key_record.mark_cooldown(30, reason=f"Upstream error {status_code}")
                             self._save_keys_unlocked()
+                        logger.warning(f"[{task_label}] {key_record.provider} {last_error_details} -> Rotating key")
                         self.telemetry.update_task_status(
                             task_id, "ROTATING", message=f"Server {status_code} -> Rotating key", level="WARN"
                         )
@@ -1106,14 +1142,19 @@ class MultiKeyRotator:
                         break
 
                 if not key_rotated:
-                    # All candidate models on this key failed with 400/404; cooldown briefly and rotate
                     with self._lock:
-                        key_record.mark_cooldown(120, reason=f"No compatible model on {key_record.provider}")
+                        if last_status_code == 402:
+                            key_record.mark_exhausted("No active plan / credits exhausted (402)")
+                            msg = f"[{key_record.provider}:{key_record.masked_key}] EXHAUSTED (402 credits/plan)"
+                        else:
+                            key_record.mark_cooldown(1800, reason=f"No compatible model on {key_record.provider}")
+                            msg = f"[{key_record.provider}:{key_record.masked_key}] COOLDOWN 30m: No compatible model"
                         self._save_keys_unlocked()
+                    logger.warning(msg)
 
             except Exception as e:
                 last_error_details = str(e)
-                logger.error(f"Network error on key [{key_record.provider}:{key_record.masked_key}]: {e}")
+                logger.warning(f"[{task_label}] Network timeout/error on {key_record.provider}:{key_record.masked_key} -> Rotating key")
                 with self._lock:
                     key_record.mark_cooldown(30, reason=f"Connection error: {str(e)[:80]}")
                     self._save_keys_unlocked()

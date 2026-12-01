@@ -1,6 +1,20 @@
 import argparse
+import logging
 import threading
 import uvicorn
+
+for _noisy_logger in (
+    "httpx",
+    "httpcore",
+    "urllib3",
+    "uvicorn",
+    "uvicorn.access",
+    "uvicorn.error",
+    "numexpr",
+    "gradio",
+    "huggingface_hub",
+):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 
 from batch_drive_analyzer import run_batch
 from core.proxy_server import create_proxy_app
@@ -43,13 +57,13 @@ def main():
 
     if args.mode == "proxy":
         app = create_proxy_app(rotator)
-        uvicorn.run(app, host="0.0.0.0", port=args.proxy_port)
+        uvicorn.run(app, host="0.0.0.0", port=args.proxy_port, log_level="warning", access_log=False)
         return
 
     if args.mode == "both":
         proxy_app = create_proxy_app(rotator)
         t = threading.Thread(
-            target=lambda: uvicorn.run(proxy_app, host="0.0.0.0", port=args.proxy_port),
+            target=lambda: uvicorn.run(proxy_app, host="0.0.0.0", port=args.proxy_port, log_level="warning", access_log=False),
             daemon=True,
         )
         t.start()

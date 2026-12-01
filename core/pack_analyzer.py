@@ -147,7 +147,7 @@ Instructions:
 
         content_parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt_body}]
 
-        logger.info(f"Encoding {len(sampled_entries)}/{len(image_entries)} images for pack '{pack_id}'...")
+        logger.debug(f"Encoding {len(sampled_entries)}/{len(image_entries)} images for pack '{pack_id}'...")
         for fname, fpath in sampled_entries:
             b64 = GarmentAnalysisEngine.encode_image_to_base64(fpath, max_dimension=768)
             content_parts.append({"type": "text", "text": f"--- Image: {fname} ---"})
@@ -207,7 +207,7 @@ Instructions:
             try:
                 with open(saved_file_path, "w", encoding="utf-8") as f:
                     json.dump(normalized_json, f, indent=2, ensure_ascii=False)
-                logger.info(f"Saved garment-analysis.json -> {saved_file_path}")
+                logger.debug(f"Saved garment-analysis.json -> {saved_file_path}")
             except Exception as e:
                 logger.error(f"Failed to write garment-analysis.json to {saved_file_path}: {e}")
                 saved_file_path = None
@@ -221,7 +221,7 @@ Instructions:
                 )
                 with open(saved_html_path, "w", encoding="utf-8") as f:
                     f.write(html_doc)
-                logger.info(f"Saved garment-analysis.html -> {saved_html_path}")
+                logger.debug(f"Saved garment-analysis.html -> {saved_html_path}")
             except Exception as e:
                 logger.error(f"Failed to write garment-analysis.html to {saved_html_path}: {e}")
                 saved_html_path = None

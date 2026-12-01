@@ -14,15 +14,33 @@ from core.pack_analyzer import SUPPORTED_IMAGE_EXTS, DrivePackAnalyzer
 from core.rotator import MultiKeyRotator
 from core.telemetry import LiveTelemetry, shared_telemetry
 
-# Configure logger with immediate flush
+# Configure clean stdout output (warnings/errors only) while recording detailed INFO logs to batch_run.log
+_stdout_handler = logging.StreamHandler(sys.stdout)
+_stdout_handler.setLevel(logging.WARNING)
+_stdout_handler.setFormatter(logging.Formatter("⚠️ %(message)s"))
+
+_file_handler = logging.FileHandler("batch_run.log", encoding="utf-8")
+_file_handler.setLevel(logging.INFO)
+_file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("batch_run.log", encoding="utf-8"),
-    ],
+    handlers=[_stdout_handler, _file_handler],
+    force=True,
 )
+for _noisy_logger in (
+    "httpx",
+    "httpcore",
+    "urllib3",
+    "uvicorn",
+    "uvicorn.access",
+    "uvicorn.error",
+    "numexpr",
+    "gradio",
+    "huggingface_hub",
+):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
+
 logger = logging.getLogger("BatchDriveRunner")
 
 SKIP_MARKER_FILES = ("garment-analysis.json", "photoshoot.json")
@@ -483,7 +501,8 @@ def run_batch(
                         ensure_html_for_existing_json(dirpath, existing_marker)
                         tracker.record_skip(dirpath, f"Already has {existing_marker}")
                         tel.log_event("SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})")
-                        tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")
+                        if tracker.skipped <= 3 or tracker.skipped % 25 == 0:
+                            tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")
                         continue
 
                 if is_folder_locked(dirpath):
