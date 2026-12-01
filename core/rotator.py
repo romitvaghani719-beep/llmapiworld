@@ -33,6 +33,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "vision_models": ["gemini-2.5-flash", "gemini-2.0-flash"],
         "text_models": ["gemini-2.5-flash", "gemini-2.0-flash"],
         "supports_vision": True,
+        "rpm_limit": 14,
+        "rpd_limit": 1500,
         "cooldown_rpm_seconds": 65,
         "cooldown_daily_seconds": 86400,
     },
@@ -45,6 +47,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         ],
         "text_models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
         "supports_vision": True,
+        "rpm_limit": 25,
+        "rpd_limit": 1000,
         "cooldown_rpm_seconds": 65,
         "cooldown_daily_seconds": 86400,
     },
@@ -56,13 +60,16 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
             "google/gemma-4-26b-a4b-it:free",
             "nvidia/nemotron-nano-12b-v2-vl:free",
             "qwen/qwen2.5-vl-72b-instruct:free",
+            "openrouter/free",
         ],
         "text_models": [
             "meta-llama/llama-3.3-70b-instruct:free",
             "qwen/qwen3-next-80b-a3b-instruct:free",
         ],
         "supports_vision": True,
-        "cooldown_rpm_seconds": 30,
+        "rpm_limit": 18,
+        "rpd_limit": 50,
+        "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
     "cloudflare": {
@@ -77,6 +84,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
             "@cf/zai-org/glm-4.7-flash",
         ],
         "supports_vision": True,
+        "rpm_limit": 25,
+        "rpd_limit": 150,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -84,12 +93,16 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "display_name": "Coarena",
         "base_url": "https://coarena.ai/api/v1",
         "vision_models": [
-            "gemini-2.5-flash",
-            "claude-fable-5",
-            "gpt-4o-mini",
+            "gemini-3-8-flash",
+            "gemini-4-argon",
+            "claude-fable-5-2",
+            "gpt-6-1-sol",
+            "qwen3-8-2-4t-a95b",
         ],
-        "text_models": ["claude-fable-5", "gemini-2.5-flash"],
+        "text_models": ["claude-fable-5-2", "gemini-3-8-flash", "deepseek-v4-1-flash-1017"],
         "supports_vision": True,
+        "rpm_limit": 25,
+        "rpd_limit": 300,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -99,13 +112,15 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "vision_models": [
             "google/gemini-2.5-flash",
             "qwen/qwen2.5-vl-72b-instruct",
-            "openai/gpt-4o-mini",
+            "deepseek/deepseek-v4-flash:free",
         ],
         "text_models": [
             "deepseek/deepseek-v4-flash:free",
             "deepseek/deepseek-chat",
         ],
         "supports_vision": True,
+        "rpm_limit": 20,
+        "rpd_limit": 500,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -113,15 +128,17 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "display_name": "Requesty",
         "base_url": "https://router.requesty.ai/v1",
         "vision_models": [
+            "google/gemma-4-31b-it",
             "google/gemini-2.5-flash",
             "openai/gpt-4o-mini",
-            "google/gemma-3-27b-it",
         ],
         "text_models": [
+            "google/gemma-4-31b-it",
             "google/gemini-2.5-flash",
-            "openai/gpt-4o-mini",
         ],
         "supports_vision": True,
+        "rpm_limit": 18,
+        "rpd_limit": 200,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -138,6 +155,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
             "meta-llama/llama-3.3-70b-instruct",
         ],
         "supports_vision": True,
+        "rpm_limit": 20,
+        "rpd_limit": 500,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -145,15 +164,17 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "display_name": "Token Harbor",
         "base_url": "https://tokenharbor.ai/v1",
         "vision_models": [
+            "claude-haiku-5.5:free",
+            "mimo-v2.6-flash:free",
             "gemini-2.5-flash",
-            "gpt-4o-mini",
-            "claude-3-5-sonnet",
         ],
         "text_models": [
             "deepseek-v4.1-flash:free",
-            "gemini-2.5-flash",
+            "claude-haiku-5.5:free",
         ],
         "supports_vision": True,
+        "rpm_limit": 55,
+        "rpd_limit": 1000,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -163,6 +184,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "vision_models": [],
         "text_models": ["llama3.1-70b", "llama-3.3-70b"],
         "supports_vision": False,
+        "rpm_limit": 30,
+        "rpd_limit": 1000,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -172,6 +195,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "vision_models": ["pixtral-12b-2409"],
         "text_models": ["mistral-small-latest"],
         "supports_vision": True,
+        "rpm_limit": 20,
+        "rpd_limit": 500,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -181,6 +206,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "vision_models": ["meta-llama/Llama-Vision-Free"],
         "text_models": ["meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo"],
         "supports_vision": True,
+        "rpm_limit": 20,
+        "rpd_limit": 500,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
     },
@@ -239,9 +266,45 @@ class KeyRecord:
         self.failed_requests = 0
         self.tokens_used = 0
         self.in_flight = 0
+        self.recent_timestamps: List[float] = []
+        self.daily_requests = 0
+        self.daily_reset_at: float = time.time() + 86400
         self.last_model: Optional[str] = None
         self.last_used: Optional[float] = None
         self.last_error: Optional[str] = None
+
+    def prune_and_check_limits(self, rpm_limit: int, rpd_limit: int) -> Tuple[bool, str]:
+        """Enforces per-key sliding-window RPM and daily RPD limits."""
+        now = time.time()
+        if now >= self.daily_reset_at:
+            self.daily_requests = 0
+            self.daily_reset_at = now + 86400
+            if self.status == "exhausted":
+                self.status = "active"
+                self.cooldown_until = None
+                self.last_error = None
+
+        self.recent_timestamps = [t for t in self.recent_timestamps if (now - t) < 60.0]
+
+        if rpd_limit > 0 and self.daily_requests >= rpd_limit:
+            self.status = "exhausted"
+            self.cooldown_until = self.daily_reset_at
+            self.last_error = f"Daily limit reached ({self.daily_requests}/{rpd_limit} RPD)"
+            return False, self.last_error
+
+        if rpm_limit > 0 and len(self.recent_timestamps) >= rpm_limit:
+            wait_sec = max(2, int(61.0 - (now - self.recent_timestamps[0])))
+            self.status = "cooldown"
+            self.cooldown_until = now + wait_sec
+            self.last_error = f"RPM pacing ({len(self.recent_timestamps)}/{rpm_limit} RPM, {wait_sec}s)"
+            return False, self.last_error
+
+        return True, ""
+
+    def record_dispatch(self) -> None:
+        now = time.time()
+        self.recent_timestamps.append(now)
+        self.daily_requests += 1
 
     def is_available(self, require_vision: bool = False) -> bool:
         if self.status in ("disabled", "exhausted"):
@@ -316,6 +379,8 @@ class KeyRecord:
             "total_requests": self.total_requests,
             "successful_requests": self.successful_requests,
             "failed_requests": self.failed_requests,
+            "daily_requests": self.daily_requests,
+            "rpm_current": len([t for t in self.recent_timestamps if (time.time() - t) < 60.0]),
             "tokens_used": self.tokens_used,
             "last_model": self.last_model or "-",
             "last_used": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.last_used)) if self.last_used else "Never",
@@ -334,9 +399,67 @@ class MultiKeyRotator:
         self._lock = threading.Lock()
         self.keys: List[KeyRecord] = []
         self.discovered_models: Dict[str, Dict[str, List[str]]] = {}
+        self.provider_settings: Dict[str, Dict[str, Any]] = {}
         self._probed_providers: set = set()
         self.default_cloudflare_account_id: str = ""
         self._load_keys()
+
+    def get_provider_limits(self, provider: str) -> Tuple[int, int]:
+        cfg = PROVIDER_CONFIGS.get(provider, {})
+        ps = self.provider_settings.get(provider, {})
+        rpm = int(ps.get("rpm_limit") or cfg.get("rpm_limit") or 20)
+        rpd = int(ps.get("rpd_limit") or cfg.get("rpd_limit") or 500)
+        return rpm, rpd
+
+    def update_provider_setting(
+        self,
+        provider: str,
+        selected_model: Optional[str] = None,
+        rpm_limit: Optional[int] = None,
+        rpd_limit: Optional[int] = None,
+    ) -> None:
+        prov = provider.lower().strip()
+        with self._lock:
+            entry = self.provider_settings.setdefault(prov, {})
+            if selected_model is not None:
+                entry["selected_model"] = selected_model.strip()
+            if rpm_limit is not None:
+                entry["rpm_limit"] = max(1, int(rpm_limit))
+            if rpd_limit is not None:
+                entry["rpd_limit"] = max(1, int(rpd_limit))
+            self._save_keys_unlocked()
+
+    def get_all_provider_configs(self) -> List[Dict[str, Any]]:
+        """Returns selectable models + RPM/RPD limits + key counts per provider for UI display."""
+        with self._lock:
+            rows = []
+            for pid, cfg in PROVIDER_CONFIGS.items():
+                ps = self.provider_settings.get(pid, {})
+                disc = self.discovered_models.get(pid, {})
+                choices = []
+                for m in (
+                    [ps.get("selected_model")]
+                    + list(disc.get("vision", []))
+                    + list(cfg.get("vision_models", []))
+                ):
+                    if m and m not in choices:
+                        choices.append(m)
+                rpm, rpd = self.get_provider_limits(pid)
+                key_cnt = sum(1 for k in self.keys if k.provider == pid)
+                active_cnt = sum(1 for k in self.keys if k.provider == pid and k.status == "active")
+                rows.append(
+                    {
+                        "provider": pid,
+                        "display_name": cfg.get("display_name", pid.upper()),
+                        "selected_model": ps.get("selected_model") or (choices[0] if choices else ""),
+                        "model_choices": choices,
+                        "rpm_limit": rpm,
+                        "rpd_limit": rpd,
+                        "total_keys": key_cnt,
+                        "active_keys": active_cnt,
+                    }
+                )
+            return rows
 
     @staticmethod
     def detect_provider_by_prefix(key: str, fallback_sk_provider: str = "infron") -> str:
@@ -526,11 +649,13 @@ class MultiKeyRotator:
 
         cfg = PROVIDER_CONFIGS.get(provider, PROVIDER_CONFIGS["openrouter"])
         discovered = self.discovered_models.get(provider, {})
+        ps = self.provider_settings.get(provider, {})
+        user_selected = ps.get("selected_model")
 
         if require_vision:
-            models = list(discovered.get("vision", [])) + list(cfg.get("vision_models", []))
+            models = ([user_selected] if user_selected else []) + list(discovered.get("vision", [])) + list(cfg.get("vision_models", []))
         else:
-            models = list(discovered.get("text", [])) + list(cfg.get("text_models", []))
+            models = ([user_selected] if user_selected else []) + list(discovered.get("text", [])) + list(cfg.get("text_models", []))
 
         # Deduplicate while preserving order
         seen = set()
@@ -676,7 +801,8 @@ class MultiKeyRotator:
         exclude_key_ids: Optional[set] = None,
     ) -> Optional[KeyRecord]:
         """
-        Selects the best available key using in-flight balancing, least-used sorting, and round-robin.
+        Selects the best available key respecting per-key RPM/RPD limits,
+        in-flight balancing, least-used sorting, and round-robin.
         """
         with self._lock:
             now = time.time()
@@ -684,13 +810,19 @@ class MultiKeyRotator:
                 if k.status == "cooldown" and k.cooldown_until and now >= k.cooldown_until:
                     k.status = "active"
                     k.cooldown_until = None
+                    k.last_error = None
 
-            candidates = [
-                k
-                for k in self.keys
-                if k.is_available(require_vision=require_vision)
-                and (not exclude_key_ids or k.key_id not in exclude_key_ids)
-            ]
+            candidates = []
+            for k in self.keys:
+                if exclude_key_ids and k.key_id in exclude_key_ids:
+                    continue
+                if not k.is_available(require_vision=require_vision):
+                    continue
+                rpm_lim, rpd_lim = self.get_provider_limits(k.provider)
+                ok, reason = k.prune_and_check_limits(rpm_lim, rpd_lim)
+                if ok:
+                    candidates.append(k)
+
             if not candidates:
                 return None
 
@@ -699,10 +831,23 @@ class MultiKeyRotator:
                 if pref_candidates:
                     candidates = pref_candidates
 
-            candidates.sort(key=lambda k: (k.in_flight, k.total_requests, k.last_used or 0))
+            candidates.sort(key=lambda k: (k.in_flight, len(k.recent_timestamps), k.total_requests, k.last_used or 0))
             chosen = candidates[0]
             chosen.in_flight += 1
+            chosen.record_dispatch()
             return chosen
+
+    def get_soonest_cooldown_wait(self, require_vision: bool = False) -> Optional[float]:
+        """Returns seconds until the soonest temporary RPM cooldown key recovers, or None if none are in cooldown."""
+        with self._lock:
+            now = time.time()
+            waits = []
+            for k in self.keys:
+                if require_vision and not k.supports_vision:
+                    continue
+                if k.status == "cooldown" and k.cooldown_until:
+                    waits.append(max(1.0, k.cooldown_until - now))
+            return min(waits) if waits else None
 
     @staticmethod
     def _normalize_messages_for_provider(provider: str, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -752,6 +897,21 @@ class MultiKeyRotator:
             if not key_record:
                 if preferred_provider:
                     preferred_provider = None
+                    continue
+                # Check if any keys are temporarily in RPM cooldown (wait and reuse after the minute passes!)
+                soonest = self.get_soonest_cooldown_wait(require_vision=require_vision)
+                if soonest is not None and soonest <= 65.0 and attempts < max_rotation_attempts:
+                    sleep_s = min(65.0, soonest + 0.5)
+                    self.telemetry.log_event(
+                        "INFO",
+                        task_label,
+                        "ROTATOR",
+                        "-",
+                        "-",
+                        f"All keys pacing RPM limit; waiting {sleep_s:.1f}s for cooldown recovery...",
+                    )
+                    time.sleep(sleep_s)
+                    tried_keys.clear()
                     continue
                 if tried_keys:
                     # All keys tried once in this loop
@@ -1064,6 +1224,7 @@ class MultiKeyRotator:
             payload = {
                 "default_cloudflare_account_id": self.default_cloudflare_account_id,
                 "discovered_models": self.discovered_models,
+                "provider_settings": self.provider_settings,
                 "keys": [
                     {
                         "key_id": k.key_id,
@@ -1075,6 +1236,8 @@ class MultiKeyRotator:
                         "total_requests": k.total_requests,
                         "successful_requests": k.successful_requests,
                         "failed_requests": k.failed_requests,
+                        "daily_requests": k.daily_requests,
+                        "daily_reset_at": k.daily_reset_at,
                         "tokens_used": k.tokens_used,
                         "last_model": k.last_model,
                         "last_used": k.last_used,
@@ -1101,6 +1264,7 @@ class MultiKeyRotator:
             else:
                 self.default_cloudflare_account_id = raw.get("default_cloudflare_account_id", "")
                 self.discovered_models = raw.get("discovered_models", {})
+                self.provider_settings = raw.get("provider_settings", {})
                 items = raw.get("keys", [])
 
             self.keys = []
@@ -1116,6 +1280,8 @@ class MultiKeyRotator:
                 rec.total_requests = item.get("total_requests", 0)
                 rec.successful_requests = item.get("successful_requests", 0)
                 rec.failed_requests = item.get("failed_requests", 0)
+                rec.daily_requests = item.get("daily_requests", 0)
+                rec.daily_reset_at = item.get("daily_reset_at", time.time() + 86400)
                 rec.tokens_used = item.get("tokens_used", 0)
                 rec.last_model = item.get("last_model")
                 rec.last_used = item.get("last_used")

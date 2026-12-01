@@ -284,7 +284,128 @@ Important:
 - Preserve the complete _meta structure.
 
 Strict formatting rule:
-Output ONLY valid raw JSON. No markdown codeblock fences (no ```json or ```). Start with { and end with }.
+Output ONLY valid COMPACT raw JSON (single line or minimal whitespace, NO indentation) so the entire object completes cleanly without truncation. No markdown codeblock fences (no ```json or ```). Start with { and end with }.
 
 Reference JSON schema:
-""" + json.dumps(REFERENCE_JSON_SCHEMA, indent=2)
+""" + json.dumps(REFERENCE_JSON_SCHEMA, separators=(",", ":"))
+
+
+ORDERED_TOP_KEYS = [
+    "id",
+    "pack_id",
+    "source",
+    "gender",
+    "image_name",
+    "image_ratio",
+    "fashion_mood",
+    "garment",
+    "background",
+    "accessories",
+    "makeup",
+    "nails",
+    "model",
+    "shots",
+    "_meta",
+]
+
+
+def normalize_pack_schema(
+    parsed: Dict[str, Any],
+    pack_id: str,
+    source: str,
+    filenames_list: list,
+    model_name: str,
+    analysed_at: str,
+) -> Dict[str, Any]:
+    """
+    Rebuilds parsed dict into the exact reference key order and ensures
+    mandatory structural keys (including _meta, shots, accessories, makeup, nails, model) are present.
+    """
+    ordered: Dict[str, Any] = {}
+
+    defaults: Dict[str, Any] = {
+        "id": pack_id,
+        "pack_id": pack_id,
+        "source": source,
+        "gender": parsed.get("gender") or "women",
+        "image_name": parsed.get("image_name") or pack_id.replace("_", " "),
+        "image_ratio": parsed.get("image_ratio") or "2:3",
+        "fashion_mood": parsed.get("fashion_mood") or "casual",
+        "garment": parsed.get("garment") if isinstance(parsed.get("garment"), dict) else {},
+        "background": parsed.get("background") if isinstance(parsed.get("background"), dict) else {},
+        "accessories": parsed.get("accessories") if isinstance(parsed.get("accessories"), dict) else {
+            "summary": {"weight": None, "style": None, "look": None, "metal": None},
+            "necklace": None, "earrings": None, "maang_tikka": None, "veni": None,
+            "glasses": None, "purse": None, "belt": None, "watch": None,
+            "bangles": None, "bracelet": None, "ring": None, "footwear": None,
+        },
+        "makeup": parsed.get("makeup") if isinstance(parsed.get("makeup"), dict) else {
+            "look": None, "eyeshadow": None, "eyeliner": None, "mascara": None,
+            "lips": None, "blush": None, "highlight": None, "base": None,
+            "brows": None, "bindi": None,
+        },
+        "nails": parsed.get("nails") if isinstance(parsed.get("nails"), dict) else {
+            "shape": None, "length": None, "color": None, "base_color": None,
+            "art": None, "finish": None, "accent_nails": None, "overall": None,
+        },
+        "model": parsed.get("model") if isinstance(parsed.get("model"), dict) else {
+            "ethnicity": None, "skin_tone": None, "body_type": None, "age_approx": None,
+            "view": None, "pose": None, "pose_type": None, "framing": None,
+            "camera_angle": None, "shot_type": None, "suggested_poses": [],
+        },
+    }
+
+    for k in ORDERED_TOP_KEYS:
+        if k in ("shots", "_meta"):
+            continue
+        val = parsed.get(k)
+        ordered[k] = val if val is not None else defaults.get(k)
+
+    # Ensure id/pack_id/source accuracy
+    ordered["id"] = pack_id
+    ordered["pack_id"] = pack_id
+    ordered["source"] = parsed.get("source") or source
+
+    # Shots normalization
+    existing_shots = parsed.get("shots")
+    if isinstance(existing_shots, list) and len(existing_shots) > 0:
+        ordered["shots"] = existing_shots
+    else:
+        ordered["shots"] = [
+            {
+                "image": fname,
+                "kind": "model full shot",
+                "image_ratio": ordered.get("image_ratio") or "2:3",
+                "view": (ordered.get("model") or {}).get("view") or "front",
+                "pose": (ordered.get("model") or {}).get("pose") or "standing pose",
+                "pose_type": (ordered.get("model") or {}).get("pose_type") or "standing pose",
+                "framing": (ordered.get("model") or {}).get("framing") or "full body",
+                "camera_angle": (ordered.get("model") or {}).get("camera_angle") or "eye level",
+                "face_visible": True,
+                "hands_visible": True,
+            }
+            for fname in filenames_list
+        ]
+
+    # _meta normalization
+    meta = dict(parsed.get("_meta") or {}) if isinstance(parsed.get("_meta"), dict) else {}
+    meta["path"] = pack_id
+    meta["model"] = model_name
+    meta["parts"] = meta.get("parts") or ["garment", "background", "accessories", "beauty", "model"]
+    meta["analysed_at"] = analysed_at
+    meta["pictures"] = len(filenames_list)
+    if meta.get("main_picture") not in filenames_list:
+        meta["main_picture"] = filenames_list[0] if filenames_list else None
+    pics_used = meta.get("pictures_used") if isinstance(meta.get("pictures_used"), dict) else {}
+    if not pics_used and filenames_list:
+        main_p = meta["main_picture"]
+        pics_used = {
+            "garment": filenames_list,
+            "person": [main_p],
+            "background": [main_p],
+            "accessories": [main_p],
+            "beauty": [main_p],
+        }
+    meta["pictures_used"] = pics_used
+    ordered["_meta"] = meta
+    return ordered

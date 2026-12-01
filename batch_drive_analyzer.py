@@ -54,15 +54,21 @@ def get_google_drive_folder_url(folder_path: str) -> str:
 
 def check_existing_analysis(folder_path: str) -> Optional[str]:
     """
-    Returns the existing analysis marker filename ('photoshoot.json' or
-    'garment-analysis.json') if present and non-empty, else None.
+    Returns the existing valid analysis marker filename ('photoshoot.json' or
+    'garment-analysis.json') if present and valid, else None.
+    If an earlier 'garment-analysis.json' contains a parse error, returns None so it gets re-analyzed.
     """
     for marker in SKIP_MARKER_FILES:
         candidate = os.path.join(folder_path, marker)
         try:
             if os.path.isfile(candidate) and os.path.getsize(candidate) > 50:
+                if marker == "garment-analysis.json":
+                    with open(candidate, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if not isinstance(data, dict) or "error" in data or not isinstance(data.get("garment"), dict):
+                        continue
                 return marker
-        except OSError:
+        except Exception:
             continue
     return None
 
@@ -190,8 +196,9 @@ def process_single_pack(
         masked_key = k["masked_key"]
         model_used = result["model_used"]
         saved_path = result.get("saved_file_path") or os.path.join(folder_path, "garment-analysis.json")
-        drive_url = get_google_drive_folder_url(folder_path)
-        link_display = drive_url or saved_path
+        saved_html = result.get("saved_html_path") or os.path.join(folder_path, "garment-analysis.html")
+        drive_url = result.get("drive_url") or get_google_drive_folder_url(folder_path)
+        link_display = drive_url or saved_html
 
         tracker.record_success(folder_path, f"[{provider_name}:{masked_key}]")
         tracker.telemetry.record_completed_pack(
@@ -309,16 +316,8 @@ def run_batch(
                 tracker.record_discovered(1)
                 pack_name = os.path.basename(os.path.normpath(dirpath))
 
-                if skip_existing:
-                    existing_marker = None
-                    for marker in SKIP_MARKER_FILES:
-                        if marker in filenames:
-                            try:
-                                if os.path.getsize(os.path.join(dirpath, marker)) > 50:
-                                    existing_marker = marker
-                                    break
-                            except OSError:
-                                pass
+                if skip_existing and any(m in filenames for m in SKIP_MARKER_FILES):
+                    existing_marker = check_existing_analysis(dirpath)
                     if existing_marker:
                         tracker.record_skip(dirpath, f"Already has {existing_marker}")
                         tel.log_event("SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})")

@@ -93,11 +93,104 @@ class GarmentAnalysisEngine:
         return base64.b64encode(buffer.getvalue()).decode("utf-8")
 
     @staticmethod
+    def _repair_truncated_json(text: str) -> Optional[Dict[str, Any]]:
+        """
+        Attempts to repair common LLM JSON issues:
+        - Trailing commas before } or ]
+        - Truncated output cut off mid-JSON due to max_tokens
+        """
+        start = text.find("{")
+        if start == -1:
+            return None
+        candidate = text[start:].strip()
+
+        # Remove trailing commas before closing brackets
+        candidate = re.sub(r",\s*([}\]])", r"\1", candidate)
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+
+        # Track string/bracket state to find valid closing suffix
+        in_str = False
+        esc = False
+        stack = []
+        last_safe_idx = 0
+
+        for i, ch in enumerate(candidate):
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_str:
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch in "{[":
+                stack.append("}" if ch == "{" else "]")
+            elif ch in "}]":
+                if stack and stack[-1] == ch:
+                    stack.pop()
+                    if not stack:
+                        # Found full root object
+                        try:
+                            return json.loads(candidate[: i + 1])
+                        except json.JSONDecodeError:
+                            pass
+            elif ch == ",":
+                last_safe_idx = i
+
+        # Truncated before root closed: trim back to last comma or safe point and close stack
+        trimmed = candidate[:last_safe_idx] if last_safe_idx > 0 else candidate
+        # Recompute open stack for trimmed string
+        stack = []
+        in_str = False
+        esc = False
+        for ch in trimmed:
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_str:
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch in "{[":
+                stack.append("}" if ch == "{" else "]")
+            elif ch in "}]":
+                if stack and stack[-1] == ch:
+                    stack.pop()
+
+        if in_str:
+            trimmed += '"'
+        trimmed = re.sub(r",\s*$", "", trimmed.rstrip())
+        repaired = trimmed + "".join(reversed(stack))
+        repaired = re.sub(r",\s*([}\]])", r"\1", repaired)
+        try:
+            obj = json.loads(repaired)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            return None
+        return None
+
+    @staticmethod
     def clean_and_parse_json(raw_text: str) -> Dict[str, Any]:
         """
-        Extracts and parses JSON object from model response, stripping any surrounding markdown fences.
+        Extracts and parses JSON object from model response, stripping <think> tags,
+        markdown fences, and repairing truncated JSON if needed.
         """
-        text = raw_text.strip()
+        text = (raw_text or "").strip()
+        # Strip reasoning <think>...</think> blocks if present
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
         # Remove markdown code block fences if present
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.MULTILINE)
         text = re.sub(r"\s*```$", "", text, flags=re.MULTILINE)
@@ -105,21 +198,31 @@ class GarmentAnalysisEngine:
 
         # Try direct parse
         try:
-            return json.loads(text)
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                return obj
         except json.JSONDecodeError:
-            # Fallback: extract substring between first { and last }
-            match = re.search(r"(\{.*\})", text, re.DOTALL)
-            if match:
-                extracted = match.group(1)
-                try:
-                    return json.loads(extracted)
-                except json.JSONDecodeError:
-                    pass
+            pass
 
-        # If completely unparseable, wrap in fallback dict
+        # Fallback: extract substring between first { and last }
+        match = re.search(r"(\{.*\})", text, re.DOTALL)
+        if match:
+            extracted = re.sub(r",\s*([}\]])", r"\1", match.group(1))
+            try:
+                obj = json.loads(extracted)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                pass
+
+        # Fallback: smart truncated JSON repair
+        repaired = GarmentAnalysisEngine._repair_truncated_json(text)
+        if repaired is not None:
+            return repaired
+
         return {
             "error": "Failed to parse model output as strict JSON",
-            "raw_output": raw_text
+            "raw_output": raw_text,
         }
 
     def analyze_garment(

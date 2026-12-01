@@ -1,24 +1,48 @@
-import os
-import re
 import json
-import time
 import logging
-from typing import List, Dict, Any, Optional, Tuple, Union
-from PIL import Image
+import os
+import time
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-from .rotator import MultiKeyRotator
 from .garment_engine import GarmentAnalysisEngine
-from .schema_reference import REFERENCE_JSON_SCHEMA, MASTER_DRIVE_GARMENT_PROMPT
+from .html_renderer import render_garment_html
+from .rotator import MultiKeyRotator
+from .schema_reference import MASTER_DRIVE_GARMENT_PROMPT, normalize_pack_schema
 
 logger = logging.getLogger("PackAnalyzer")
 
 SUPPORTED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
+
+def _get_drive_folder_url(folder_path: Optional[str]) -> str:
+    if not folder_path:
+        return ""
+    try:
+        if hasattr(os, "getxattr"):
+            raw = os.getxattr(folder_path, "user.drive.id")
+            drive_id = raw.decode("utf-8", errors="ignore").strip()
+            if drive_id:
+                return f"https://drive.google.com/drive/folders/{drive_id}"
+    except Exception:
+        pass
+    return ""
+
+
+def _sample_images(image_entries: List[Tuple[str, Any]], max_images: int = 5) -> List[Tuple[str, Any]]:
+    """Evenly samples up to max_images representative shots so large packs (14+ images) fit provider limits."""
+    if len(image_entries) <= max_images:
+        return image_entries
+    step = (len(image_entries) - 1) / (max_images - 1)
+    indices = sorted({round(i * step) for i in range(max_images)})
+    return [image_entries[idx] for idx in indices]
+
+
 class DrivePackAnalyzer:
     """
     Analyzes an entire garment folder/pack containing multiple shots,
-    aggregates observations, and saves garment-analysis.json into the folder.
+    aggregates observations, and saves garment-analysis.json + garment-analysis.html into the folder.
     """
+
     def __init__(self, rotator: MultiKeyRotator):
         self.rotator = rotator
 
@@ -37,7 +61,7 @@ class DrivePackAnalyzer:
             full_path = os.path.join(folder_path, item)
             if not os.path.isfile(full_path):
                 continue
-            
+
             ext = os.path.splitext(item)[1].lower()
             if ext in SUPPORTED_IMAGE_EXTS:
                 image_files.append(item)
@@ -62,154 +86,151 @@ class DrivePackAnalyzer:
         pack_id: Optional[str] = None,
         source: Optional[str] = None,
         save_result: bool = True,
-        preferred_provider: Optional[str] = None
+        preferred_provider: Optional[str] = None,
+        max_parse_retries: int = 2,
     ) -> Dict[str, Any]:
         """
         Executes complete multi-image garment analysis.
-        folder_or_files: either a directory path or a list of image file paths.
+        Retries on malformed/truncated JSON and never writes broken error JSON to Drive.
         """
-        image_entries = [] # list of (filename, absolute_path_or_bytes)
-        target_folder = None
-        extra_meta = {}
+        image_entries: List[Tuple[str, Any]] = []
+        target_folder: Optional[str] = None
+        extra_meta: Dict[str, Any] = {}
 
         if isinstance(folder_or_files, str):
-            # It's a folder path
             target_folder = folder_or_files
             filenames, extra_meta = self.discover_pack_files(target_folder)
             if not filenames:
                 raise ValueError(f"No valid image files found in folder: {target_folder}")
-            
+
             for fname in filenames:
                 image_entries.append((fname, os.path.join(target_folder, fname)))
-            
-            # Infer pack_id from folder name if not provided
+
             if not pack_id:
                 pack_id = os.path.basename(os.path.normpath(target_folder))
         else:
-            # List of files
             for idx, fpath in enumerate(folder_or_files):
-                fname = os.path.basename(fpath) if isinstance(fpath, str) else f"image_{idx+1}.jpg"
+                fname = os.path.basename(fpath) if isinstance(fpath, str) else f"image_{idx + 1}.jpg"
                 image_entries.append((fname, fpath))
             if folder_or_files and isinstance(folder_or_files[0], str) and os.path.exists(folder_or_files[0]):
                 target_folder = os.path.dirname(os.path.abspath(folder_or_files[0]))
             if not pack_id:
                 pack_id = "pack_" + time.strftime("%Y%m%d_%H%M%S")
 
-        source = source or "sudathi"
-
-        # Construct multimodal message content
+        source = source or "fashionnova"
         filenames_list = [entry[0] for entry in image_entries]
-        
+
+        # Sample up to 5 representative images if folder has 6+ images so every vision provider accepts it
+        sampled_entries = _sample_images(image_entries, max_images=5)
+        sampled_names = [e[0] for e in sampled_entries]
+
         prompt_header = f"""
 You are analyzing a complete Garment Pack folder:
 - Folder / Pack ID: {pack_id}
 - Source: {source}
-- Total Images to Inspect: {len(image_entries)}
-- Exact Image Filenames: {json.dumps(filenames_list)}
+- Total Images in Folder: {len(image_entries)}
+- All Actual Image Filenames in Folder: {json.dumps(filenames_list)}
+- Images Visually Attached Below ({len(sampled_entries)} key angles): {json.dumps(sampled_names)}
 
 Instructions:
-1. Inspect EVERY provided image in sequence.
-2. For each image, populate its specific entry in the "shots" array using its exact filename.
-3. Synthesize all observations into the top-level garment, background, accessories, makeup, nails, and model fields.
-4. Ensure "_meta.pictures" is exactly {len(image_entries)}.
-5. Ensure "_meta.pictures_used" contains these exact filenames.
-6. "_meta.main_picture" must be the best full-shot catalogue filename from the list above.
+1. Inspect EVERY attached image carefully.
+2. Populate the "shots" array using actual filenames from the folder (you may summarize non-attached angles consistently based on the garment).
+3. Synthesize all observations into garment, background, accessories, makeup, nails, and model fields.
+4. Ensure "_meta.pictures" is exactly {len(image_entries)} and "_meta.main_picture" is an actual filename from above.
+5. Output VALID, COMPLETE, COMPACT JSON (no indentation) so nothing gets cut off.
 """
         if extra_meta.get("product"):
             prod_info = extra_meta["product"]
-            prompt_header += f"\nReference Product Details from folder: {json.dumps(prod_info)[:400]}\n"
+            prompt_header += f"\nReference Product Details from folder: {json.dumps(prod_info)[:350]}\n"
 
         prompt_body = prompt_header + "\n" + MASTER_DRIVE_GARMENT_PROMPT
 
-        content_parts: List[Dict[str, Any]] = [
-            {"type": "text", "text": prompt_body}
-        ]
+        content_parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt_body}]
 
-        logger.info(f"Encoding {len(image_entries)} images for pack '{pack_id}'...")
-        for fname, fpath in image_entries:
-            b64 = GarmentAnalysisEngine.encode_image_to_base64(fpath, max_dimension=1024)
-            content_parts.append({
-                "type": "text",
-                "text": f"--- Begin Image: {fname} ---"
-            })
-            content_parts.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{b64}"}
-            })
+        logger.info(f"Encoding {len(sampled_entries)}/{len(image_entries)} images for pack '{pack_id}'...")
+        for fname, fpath in sampled_entries:
+            b64 = GarmentAnalysisEngine.encode_image_to_base64(fpath, max_dimension=768)
+            content_parts.append({"type": "text", "text": f"--- Image: {fname} ---"})
+            content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
 
-        messages = [
-            {"role": "user", "content": content_parts}
-        ]
+        messages = [{"role": "user", "content": content_parts}]
 
-        # Execute through MultiKeyRotator
-        logger.info(f"Dispatching pack analysis for '{pack_id}' across rotating keys...")
-        result = self.rotator.execute_chat_completion(
-            messages=messages,
-            require_vision=True,
-            preferred_provider=preferred_provider,
-            temperature=0.1,
-            max_tokens=6000,
-            task_label=pack_id,
+        parsed_json: Optional[Dict[str, Any]] = None
+        result: Optional[Dict[str, Any]] = None
+        last_parse_err = ""
+
+        for parse_attempt in range(1, max_parse_retries + 2):
+            result = self.rotator.execute_chat_completion(
+                messages=messages,
+                require_vision=True,
+                preferred_provider=preferred_provider,
+                temperature=0.1,
+                max_tokens=8192,
+                task_label=pack_id,
+            )
+
+            raw_text = result["content"]
+            candidate = GarmentAnalysisEngine.clean_and_parse_json(raw_text)
+
+            if isinstance(candidate, dict) and "error" not in candidate and isinstance(candidate.get("garment"), dict):
+                parsed_json = candidate
+                break
+
+            last_parse_err = candidate.get("error", "Missing 'garment' object in parsed JSON") if isinstance(candidate, dict) else "Non-dict output"
+            logger.warning(f"Pack '{pack_id}' parse attempt {parse_attempt} invalid ({last_parse_err}); retrying...")
+
+        if parsed_json is None or result is None:
+            raise RuntimeError(f"Model returned invalid/incomplete JSON after {max_parse_retries + 1} attempts: {last_parse_err}")
+
+        analysed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        normalized_json = normalize_pack_schema(
+            parsed=parsed_json,
+            pack_id=pack_id,
+            source=source,
+            filenames_list=filenames_list,
+            model_name=result["model"],
+            analysed_at=analysed_at,
         )
 
-        raw_text = result["content"]
-        parsed_json = GarmentAnalysisEngine.clean_and_parse_json(raw_text)
-
-        # Schema & Consistency Validation & Auto-Correction
-        parsed_json["id"] = parsed_json.get("id") or pack_id
-        parsed_json["pack_id"] = pack_id
-        parsed_json["source"] = parsed_json.get("source") or source
-
-        if "_meta" not in parsed_json or not isinstance(parsed_json["_meta"], dict):
-            parsed_json["_meta"] = {}
-        
-        parsed_json["_meta"]["path"] = pack_id
-        parsed_json["_meta"]["pictures"] = len(image_entries)
-        parsed_json["_meta"]["analysed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        parsed_json["_meta"]["model"] = result["model"]
-
-        # Ensure main_picture is a real filename
-        if parsed_json["_meta"].get("main_picture") not in filenames_list:
-            parsed_json["_meta"]["main_picture"] = filenames_list[0] if filenames_list else None
-
-        # Verify shots array
-        existing_shots = parsed_json.get("shots", [])
-        if not isinstance(existing_shots, list) or len(existing_shots) == 0:
-            parsed_json["shots"] = [
-                {
-                    "image": fname,
-                    "kind": "garment detail" if "1" in fname or "5" in fname else "model full shot",
-                    "image_ratio": "4:5",
-                    "view": "three-quarter",
-                    "pose": "standing pose",
-                    "pose_type": "standing pose",
-                    "framing": "full body",
-                    "camera_angle": "eye level",
-                    "face_visible": True,
-                    "hands_visible": True
-                }
-                for fname in filenames_list
-            ]
-
-        # Save garment-analysis.json into target folder if requested
+        # Save garment-analysis.json AND garment-analysis.html into target folder
         saved_file_path = None
+        saved_html_path = None
+        drive_url = _get_drive_folder_url(target_folder)
+
         if save_result and target_folder and os.path.exists(target_folder):
             saved_file_path = os.path.join(target_folder, "garment-analysis.json")
+            saved_html_path = os.path.join(target_folder, "garment-analysis.html")
             try:
                 with open(saved_file_path, "w", encoding="utf-8") as f:
-                    json.dump(parsed_json, f, indent=2)
-                logger.info(f"Successfully saved garment-analysis.json to {saved_file_path}")
+                    json.dump(normalized_json, f, indent=2, ensure_ascii=False)
+                logger.info(f"Saved garment-analysis.json -> {saved_file_path}")
             except Exception as e:
                 logger.error(f"Failed to write garment-analysis.json to {saved_file_path}: {e}")
                 saved_file_path = None
+
+            try:
+                html_doc = render_garment_html(
+                    normalized_json,
+                    folder_path=target_folder,
+                    drive_url=drive_url,
+                    inline_images=False,
+                )
+                with open(saved_html_path, "w", encoding="utf-8") as f:
+                    f.write(html_doc)
+                logger.info(f"Saved garment-analysis.html -> {saved_html_path}")
+            except Exception as e:
+                logger.error(f"Failed to write garment-analysis.html to {saved_html_path}: {e}")
+                saved_html_path = None
 
         return {
             "pack_id": pack_id,
             "total_images": len(image_entries),
             "image_filenames": filenames_list,
             "saved_file_path": saved_file_path,
-            "parsed_json": parsed_json,
+            "saved_html_path": saved_html_path,
+            "drive_url": drive_url,
+            "parsed_json": normalized_json,
             "key_used": result["key_record"],
             "model_used": result["model"],
-            "attempts_used": result["attempts_used"]
+            "attempts_used": result["attempts_used"],
         }

@@ -1,3 +1,4 @@
+import html as html_lib
 import inspect
 import json
 import os
@@ -8,6 +9,7 @@ import gradio as gr
 from batch_drive_analyzer import run_batch
 from core.garment_engine import DEFAULT_GARMENT_PROMPT, GarmentAnalysisEngine
 from core.hermes_adapter import HermesAgentAdapter
+from core.html_renderer import render_garment_html
 from core.pack_analyzer import DrivePackAnalyzer
 from core.rotator import PROVIDER_CONFIGS, MultiKeyRotator
 from core.session import SessionManager
@@ -166,6 +168,8 @@ def get_monitor_data():
                 k["masked_key"],
                 k["status"].upper(),
                 k["in_flight"],
+                k.get("rpm_current", 0),
+                k.get("daily_requests", 0),
                 f"{k['cooldown_remaining_sec']}s" if k["cooldown_remaining_sec"] > 0 else "-",
                 k["total_requests"],
                 k["successful_requests"],
@@ -192,23 +196,40 @@ def get_monitor_data():
     )
 
 
+def _wrap_html_iframe(html_doc: str) -> str:
+    escaped = html_lib.escape(html_doc, quote=True)
+    return (
+        f'<iframe srcdoc="{escaped}" '
+        f'style="width:100%;height:780px;border:1px solid #334155;border-radius:12px;background:#0b1120;"></iframe>'
+    )
+
+
 def handle_preview_json(json_path_input: str):
     path = (json_path_input or "").strip()
+    drive_url = ""
     if not path:
         snap = _get_live_telemetry_snapshot()
         completed = snap.get("completed_packs", [])
         if not completed:
-            return "", "⚠️ No completed garment packs yet."
+            return "", "<p style='color:#94a3b8'>No completed garment packs yet.</p>", "⚠️ No completed garment packs yet."
         path = completed[0].get("json_path", "")
+        drive_url = completed[0].get("drive_url", "")
 
     if not path or not os.path.exists(path):
-        return "", f"❌ File not found: `{path}`"
+        return "", "<p style='color:#f87171'>File not found.</p>", f"❌ File not found: `{path}`"
     try:
         with open(path, "r", encoding="utf-8") as f:
-            content = json.dumps(json.load(f), indent=2)
-        return content, f"✅ Showing `{path}`"
+            data = json.load(f)
+        content = json.dumps(data, indent=2, ensure_ascii=False)
+        folder_path = os.path.dirname(path)
+        html_doc = render_garment_html(data, folder_path=folder_path, drive_url=drive_url, inline_images=True)
+        html_path = os.path.join(folder_path, "garment-analysis.html")
+        status = f"✅ Showing `{path}`"
+        if os.path.exists(html_path):
+            status += f" | 🌐 HTML saved: `{html_path}`"
+        return content, _wrap_html_iframe(html_doc), status
     except Exception as e:
-        return "", f"❌ Failed to read JSON: {e}"
+        return "", "", f"❌ Failed to read JSON: {e}"
 
 
 def handle_completed_row_select(evt: gr.SelectData, completed_data):
@@ -218,13 +239,83 @@ def handle_completed_row_select(evt: gr.SelectData, completed_data):
             row = completed_data.iloc[row_idx].tolist() if hasattr(completed_data, "iloc") else completed_data[row_idx]
             json_path = str(row[6])
             drive_url = str(row[7])
-            content, status = handle_preview_json(json_path)
+            content, html_iframe, status = handle_preview_json(json_path)
             if drive_url and drive_url.startswith("http"):
                 status += f" | 🔗 [Open Folder in Google Drive]({drive_url})"
-            return json_path, content, status
+            return json_path, content, html_iframe, status
     except Exception as e:
-        return "", "", f"⚠️ Could not load row: {e}"
-    return "", "", "Ready."
+        return "", "", "", f"⚠️ Could not load row: {e}"
+    return "", "", "", "Ready."
+
+
+def get_provider_config_table():
+    rows = []
+    for cfg in rotator.get_all_provider_configs():
+        rows.append(
+            [
+                cfg["provider"].upper(),
+                cfg["display_name"],
+                f"{cfg['active_keys']}/{cfg['total_keys']}",
+                cfg["selected_model"] or "-",
+                cfg["rpm_limit"],
+                cfg["rpd_limit"],
+                ", ".join(cfg["model_choices"][:4]) or "-",
+            ]
+        )
+    return rows
+
+
+def handle_provider_select(provider_id: str):
+    pid = (provider_id or "coarena").lower()
+    for cfg in rotator.get_all_provider_configs():
+        if cfg["provider"] == pid:
+            choices = cfg["model_choices"] or [""]
+            return (
+                gr.update(choices=choices, value=cfg["selected_model"]),
+                cfg["rpm_limit"],
+                cfg["rpd_limit"],
+            )
+    return gr.update(choices=[], value=""), 20, 500
+
+
+def handle_save_provider_config(provider_id: str, selected_model: str, rpm_limit: int, rpd_limit: int):
+    pid = (provider_id or "coarena").lower()
+    rotator.update_provider_setting(
+        provider=pid,
+        selected_model=selected_model,
+        rpm_limit=int(rpm_limit),
+        rpd_limit=int(rpd_limit),
+    )
+    return (
+        f"✅ Saved **{pid.upper()}**: Model=`{selected_model}`, Max RPM=`{int(rpm_limit)}`, Max RPD=`{int(rpd_limit)}`",
+        get_provider_config_table(),
+    )
+
+
+def handle_discover_single_provider(provider_id: str):
+    pid = (provider_id or "coarena").lower()
+    sample_key = next((k for k in rotator.keys if k.provider == pid), None)
+    if not sample_key:
+        return (
+            f"⚠️ No key loaded for **{pid.upper()}**. Import a key first to probe its live `/models` endpoint.",
+            gr.update(),
+            get_provider_config_table(),
+        )
+    res = rotator.probe_provider_models(sample_key)
+    if not res.get("ok"):
+        return (
+            f"❌ Failed to query `{pid.upper()}/models` (HTTP {res.get('status')}): {res.get('error', '')[:120]}",
+            gr.update(),
+            get_provider_config_table(),
+        )
+    cfg = next((c for c in rotator.get_all_provider_configs() if c["provider"] == pid), None)
+    choices = cfg["model_choices"] if cfg else res.get("vision_models", [])
+    val = cfg["selected_model"] if cfg else (choices[0] if choices else "")
+    return (
+        f"✅ Discovered **{res.get('total_models', 0)}** models on **{pid.upper()}**! Vision choices updated.",
+        gr.update(choices=choices, value=val),
+        get_provider_config_table(),
+    )
 
 
 def handle_bulk_import(raw_text: str, cf_account_id: str, generic_sk_provider: str):
@@ -370,8 +461,8 @@ def handle_pack_analysis(folder_path, uploaded_files, pack_id, source, save_in_f
         target = folder_path.strip()
     elif uploaded_files:
         target = [f.name for f in uploaded_files]
-    else:
-        return "⚠️ Please provide either a folder path or upload image files.", "{}", "-", []
+    if not target:
+        return "⚠️ Please provide either a folder path or upload image files.", "{}", "<p>No report yet.</p>", "-", []
 
     pref_prov = _extract_provider_id(provider_choice)
 
@@ -419,14 +510,18 @@ def handle_pack_analysis(folder_path, uploaded_files, pack_id, source, save_in_f
             f"**Model:** `{res['model_used']}`\n"
         )
         if saved_path:
-            status_info += f"\n💾 **Successfully Saved to:** `{saved_path}`"
-        else:
+            status_info += f"\n💾 **Successfully Saved JSON:** `{saved_path}`"
+        if res.get("saved_html_path"):
+            status_info += f"\n🌐 **Successfully Saved HTML:** `{res['saved_html_path']}`"
+        if not saved_path:
             status_info += "\n*(File not saved to disk; output displayed below)*"
 
-        return summary_md, json.dumps(parsed, indent=2), status_info, shots_rows
+        folder_ref = os.path.dirname(saved_path) if saved_path else (target if isinstance(target, str) else None)
+        html_doc = render_garment_html(parsed, folder_path=folder_ref, drive_url=res.get("drive_url", ""), inline_images=True)
+        return summary_md, json.dumps(parsed, indent=2, ensure_ascii=False), _wrap_html_iframe(html_doc), status_info, shots_rows
 
     except Exception as e:
-        return f"❌ Pack Analysis Error: {str(e)}", json.dumps({"error": str(e)}, indent=2), "Error occurred during execution", []
+        return f"❌ Pack Analysis Error: {str(e)}", json.dumps({"error": str(e)}, indent=2), "<p style='color:#f87171'>Error occurred.</p>", "Error occurred during execution", []
 
 
 def handle_hermes_chat(user_message, history, current_session_id, preferred_provider):
@@ -527,16 +622,20 @@ def create_dashboard() -> gr.Blocks:
                     headers=["Time", "Pack ID", "Images", "Provider", "Key", "Duration", "Saved JSON Path", "Google Drive Link"],
                     interactive=False,
                 )
-                with gr.Accordion("📄 Quick JSON & Drive Link Inspector", open=False):
+                with gr.Accordion("📄 Quick JSON & HTML Visual Report Inspector (Click any completed row above)", open=True):
                     with gr.Row():
                         preview_path_box = gr.Textbox(
-                            placeholder="Click any completed row above, or leave empty to preview latest JSON...",
+                            placeholder="Click any completed row above, or leave empty to preview latest completed pack...",
                             label="garment-analysis.json Path",
                             scale=4,
                         )
-                        preview_latest_btn = gr.Button("📄 Preview Latest JSON", variant="primary", scale=1)
+                        preview_latest_btn = gr.Button("📄 Preview Latest Report", variant="primary", scale=1)
                     preview_status_md = gr.Markdown("")
-                    preview_json_code = gr.Code(label="Saved garment-analysis.json", language="json", lines=16)
+                    with gr.Tabs():
+                        with gr.Tab("🎨 Visual HTML Dashboard Report"):
+                            preview_html_view = gr.HTML("<p style='color:#94a3b8'>Select a completed row or click Preview Latest Report.</p>")
+                        with gr.Tab("🧾 Raw JSON"):
+                            preview_json_code = gr.Code(label="Saved garment-analysis.json", language="json", lines=18)
 
                 gr.Markdown("#### 🏢 Provider Summary & Quota Stats")
                 provider_table = gr.Dataframe(
@@ -552,7 +651,7 @@ def create_dashboard() -> gr.Blocks:
 
                 gr.Markdown("#### 🔑 Detailed Key Inventory (Masked)")
                 keys_table = gr.Dataframe(
-                    headers=["Key ID", "Provider", "Masked Key", "Status", "In-Flight", "Cooldown Left", "Total Req", "Success", "Failed", "Tokens", "Last Model", "Last Error"],
+                    headers=["Key ID", "Provider", "Masked Key", "Status", "In-Flight", "RPM Now", "Daily Req", "Cooldown Left", "Total Req", "Success", "Failed", "Tokens", "Last Model", "Last Error"],
                     interactive=False,
                 )
 
@@ -574,12 +673,12 @@ def create_dashboard() -> gr.Blocks:
                 completed_packs_table.select(
                     fn=handle_completed_row_select,
                     inputs=[completed_packs_table],
-                    outputs=[preview_path_box, preview_json_code, preview_status_md],
+                    outputs=[preview_path_box, preview_json_code, preview_html_view, preview_status_md],
                 )
                 preview_latest_btn.click(
                     fn=handle_preview_json,
                     inputs=[preview_path_box],
-                    outputs=[preview_json_code, preview_status_md],
+                    outputs=[preview_json_code, preview_html_view, preview_status_md],
                 )
 
                 refresh_stats_btn.click(fn=get_monitor_data, outputs=monitor_outputs)
@@ -647,7 +746,7 @@ def create_dashboard() -> gr.Blocks:
                             value="Auto-Rotate (Best Available)",
                             label="Target Provider Strategy",
                         )
-                        save_checkbox = gr.Checkbox(value=True, label="💾 Save 'garment-analysis.json' directly in folder")
+                        save_checkbox = gr.Checkbox(value=True, label="💾 Save 'garment-analysis.json' & 'garment-analysis.html' in folder")
                         run_pack_btn = gr.Button("🚀 Analyze Multi-Image Pack", variant="primary", size="lg")
 
                     with gr.Column(scale=1):
@@ -658,12 +757,16 @@ def create_dashboard() -> gr.Blocks:
                             label="📸 Per-Image Shots Breakdown",
                             interactive=False,
                         )
-                        pack_json_display = gr.Code(label="Strict Garment Analysis JSON Output", language="json", lines=16)
+                        with gr.Tabs():
+                            with gr.Tab("🎨 Visual HTML Report"):
+                                pack_html_display = gr.HTML("<p style='color:#94a3b8'>Run analysis to view HTML report.</p>")
+                            with gr.Tab("🧾 Strict JSON"):
+                                pack_json_display = gr.Code(label="Strict Garment Analysis JSON Output", language="json", lines=16)
 
                 run_pack_btn.click(
                     fn=handle_pack_analysis,
                     inputs=[folder_input, pack_files_upload, pack_id_input, source_input, save_checkbox, pack_provider_choice],
-                    outputs=[pack_summary_display, pack_json_display, pack_exec_status, shots_table],
+                    outputs=[pack_summary_display, pack_json_display, pack_html_display, pack_exec_status, shots_table],
                 )
 
             # TAB 4: Single Garment Analysis Studio
@@ -700,7 +803,56 @@ def create_dashboard() -> gr.Blocks:
                     outputs=[summary_display, json_display, exec_status, current_session_state],
                 )
 
-            # TAB 5: Key Management & Multi-Provider Importer
+            # TAB 5: Provider Models & Rate Limits
+            with gr.Tab("🎛️ Provider Models & Rate Limits"):
+                gr.Markdown("### Configure Free Vision Models, Requests/Min (RPM), and Requests/Day (RPD) Per Provider")
+                gr.Markdown(
+                    "The rotator automatically paces every key below its RPM cap, switches to another key/provider during cooldown, "
+                    "and re-enables the key automatically once the minute window resets."
+                )
+                provider_cfg_table = gr.Dataframe(
+                    headers=["Provider", "Display Name", "Keys (Active/Total)", "Selected Vision Model", "Max RPM", "Max RPD", "Available Free / Vision Models"],
+                    interactive=False,
+                )
+                with gr.Row():
+                    cfg_provider_dd = gr.Dropdown(
+                        choices=list(PROVIDER_CONFIGS.keys()),
+                        value="openrouter",
+                        label="Select Provider to Configure",
+                    )
+                    cfg_model_dd = gr.Dropdown(
+                        choices=PROVIDER_CONFIGS["openrouter"]["vision_models"],
+                        value=PROVIDER_CONFIGS["openrouter"]["vision_models"][0],
+                        allow_custom_value=True,
+                        label="Vision Model (Choose or Type Model ID)",
+                    )
+                with gr.Row():
+                    cfg_rpm_box = gr.Number(value=18, precision=0, label="Max Requests Per Minute (RPM per key)")
+                    cfg_rpd_box = gr.Number(value=50, precision=0, label="Max Requests Per Day (RPD per key)")
+                with gr.Row():
+                    save_cfg_btn = gr.Button("💾 Save Model & Rate Limit Settings", variant="primary")
+                    discover_cfg_btn = gr.Button("🔍 Discover Live Free Models for This Provider", variant="secondary")
+                    refresh_cfg_btn = gr.Button("🔄 Refresh Table")
+                cfg_status_md = gr.Markdown("")
+
+                cfg_provider_dd.change(
+                    fn=handle_provider_select,
+                    inputs=[cfg_provider_dd],
+                    outputs=[cfg_model_dd, cfg_rpm_box, cfg_rpd_box],
+                )
+                save_cfg_btn.click(
+                    fn=handle_save_provider_config,
+                    inputs=[cfg_provider_dd, cfg_model_dd, cfg_rpm_box, cfg_rpd_box],
+                    outputs=[cfg_status_md, provider_cfg_table],
+                )
+                discover_cfg_btn.click(
+                    fn=handle_discover_single_provider,
+                    inputs=[cfg_provider_dd],
+                    outputs=[cfg_status_md, cfg_model_dd, provider_cfg_table],
+                )
+                refresh_cfg_btn.click(fn=get_provider_config_table, outputs=[provider_cfg_table])
+
+            # TAB 6: Key Management & Multi-Provider Importer
             with gr.Tab("🔑 Key Management & Importer"):
                 gr.Markdown("### Bulk Import Keys Across All Providers")
                 gr.Markdown(
@@ -769,6 +921,7 @@ def create_dashboard() -> gr.Blocks:
 
         # Populate initial stats on load
         demo.load(fn=get_monitor_data, outputs=monitor_outputs)
+        demo.load(fn=get_provider_config_table, outputs=[provider_cfg_table])
 
         # Auto-refresh live monitor every 2 seconds if Gradio Timer is available
         if hasattr(gr, "Timer"):
