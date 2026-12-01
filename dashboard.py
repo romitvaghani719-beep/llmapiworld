@@ -1,3 +1,4 @@
+import inspect
 import json
 import os
 import threading
@@ -413,8 +414,27 @@ custom_css = """
 """
 
 
+def _is_gradio_6_or_newer() -> bool:
+    try:
+        major = int(str(getattr(gr, "__version__", "4")).split(".")[0])
+        return major >= 6
+    except Exception:
+        return False
+
+
+def get_launch_kwargs() -> dict:
+    if _is_gradio_6_or_newer():
+        return {"css": custom_css, "theme": gr.themes.Soft()}
+    return {}
+
+
 def create_dashboard() -> gr.Blocks:
-    with gr.Blocks(title="Hermes-FreeLLM Agent & Garment Studio", css=custom_css, theme=gr.themes.Soft()) as demo:
+    blocks_kwargs: dict = {"title": "Hermes-FreeLLM Agent & Garment Studio"}
+    if not _is_gradio_6_or_newer():
+        blocks_kwargs["css"] = custom_css
+        blocks_kwargs["theme"] = gr.themes.Soft()
+
+    with gr.Blocks(**blocks_kwargs) as demo:
         current_session_state = gr.State("")
 
         gr.Markdown(
@@ -648,7 +668,10 @@ def create_dashboard() -> gr.Blocks:
             # TAB 6: Hermes Agent Interactive Chat
             with gr.Tab("🤖 Hermes Agent Chat"):
                 gr.Markdown("### Chat with Hermes Agent (Context-Preserved Across Key Rotations)")
-                chatbot = gr.Chatbot(label="Hermes Conversation", type="messages")
+                chatbot_kwargs = {"label": "Hermes Conversation"}
+                if "type" in inspect.signature(gr.Chatbot.__init__).parameters:
+                    chatbot_kwargs["type"] = "messages"
+                chatbot = gr.Chatbot(**chatbot_kwargs)
                 with gr.Row():
                     chat_input = gr.Textbox(placeholder="Ask Hermes anything or inquire about your garment...", scale=4, label="Message")
                     chat_provider = gr.Dropdown(choices=ALL_PROVIDER_CHOICES, value="Auto-Rotate (Best Available)", label="Provider", scale=1)
@@ -676,4 +699,4 @@ def create_dashboard() -> gr.Blocks:
 
 if __name__ == "__main__":
     demo = create_dashboard()
-    demo.launch(server_name="0.0.0.0", server_port=7860, share=True)
+    demo.launch(server_name="0.0.0.0", server_port=7860, share=True, **get_launch_kwargs())

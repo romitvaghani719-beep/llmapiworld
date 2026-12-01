@@ -5,7 +5,7 @@ import uvicorn
 from batch_drive_analyzer import run_batch
 from core.proxy_server import create_proxy_app
 from core.telemetry import shared_telemetry
-from dashboard import create_dashboard, rotator
+from dashboard import create_dashboard, get_launch_kwargs, rotator
 
 
 def main():
@@ -56,7 +56,7 @@ def main():
         print(f"Proxy server running on http://127.0.0.1:{args.proxy_port}/v1")
 
     demo = create_dashboard()
-    demo.launch(server_name="0.0.0.0", server_port=args.port, share=args.share)
+    demo.launch(server_name="0.0.0.0", server_port=args.port, share=args.share, **get_launch_kwargs())
 
 
 if __name__ == "__main__":

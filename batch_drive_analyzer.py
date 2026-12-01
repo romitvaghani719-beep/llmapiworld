@@ -26,17 +26,12 @@ logger = logging.getLogger("BatchDriveRunner")
 
 def infer_brand_source(path: str) -> str:
     p = path.lower()
-    if "libas" in p:
-        return "libas"
-    if "vastralook" in p:
-        return "Vastralook Saree"
-    if "sudathi" in p:
-        return "sudathi"
-    if "myntra" in p:
-        return "myntra"
-    if "ajio" in p:
-        return "ajio"
-    return "libas"
+    for brand in ("fashionnova", "libas", "vastralook", "sudathi", "myntra", "ajio", "zara", "shein", "meesho"):
+        if brand in p:
+            return "Vastralook Saree" if brand == "vastralook" else brand
+    # Fallback to parent folder name if available
+    parent = os.path.basename(os.path.dirname(os.path.normpath(path)))
+    return parent or "garment_store"
 
 
 def find_all_garment_packs(root_dir: str) -> list:
