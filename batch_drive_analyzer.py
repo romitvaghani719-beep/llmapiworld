@@ -80,7 +80,7 @@ def ensure_html_for_existing_json(folder_path: str, marker: str) -> None:
     if os.path.exists(html_path):
         try:
             with open(html_path, "r", encoding="utf-8", errors="ignore") as hf:
-                if "left-sidebar" in hf.read(4096):
+                if "tabs-bar" in hf.read(8192):
                     return
         except Exception:
             pass

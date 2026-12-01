@@ -200,7 +200,7 @@ def _wrap_html_iframe(html_doc: str) -> str:
     escaped = html_lib.escape(html_doc, quote=True)
     return (
         f'<iframe srcdoc="{escaped}" '
-        f'style="width:100%;height:780px;border:1px solid #334155;border-radius:12px;background:#0b1120;"></iframe>'
+        f'style="width:100%;height:780px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;"></iframe>'
     )
 
 
