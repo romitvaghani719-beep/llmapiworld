@@ -509,7 +509,7 @@ class MultiKeyRotator:
             return "coarena"
         if k.startswith("thk_"):
             return "tokenharbor"
-        if k.startswith("cfut_") or re.match(r"^[0-9a-f]{32}:", k, re.I):
+        if k.startswith(("cfut_", "cfat_")) or re.match(r"^[0-9a-f]{32}:", k, re.I):
             return "cloudflare"
         if k.startswith("csk-"):
             return "cerebras"
@@ -524,7 +524,7 @@ class MultiKeyRotator:
             return False
         if t.startswith(("http://", "https://", "curl", "-", "{", "}", "[", "]", "#")):
             return False
-        known_prefixes = ("AIza", "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "csk-")
+        known_prefixes = ("AIza", "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-")
         if t.startswith(known_prefixes):
             return True
         # account_id:token format

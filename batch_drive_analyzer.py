@@ -523,6 +523,7 @@ def run_batch(
     telemetry: Optional[LiveTelemetry] = None,
     scan_order: str = "forward",
     start_from: Optional[str] = None,
+    summary_interval_sec: int = 300,
 ) -> Dict[str, int]:
     """
     Streaming producer-consumer batch analyzer:
@@ -613,6 +614,39 @@ def run_batch(
         t.start()
         worker_threads.append(t)
 
+    stop_heartbeat = threading.Event()
+
+    def _stats_heartbeat_loop() -> None:
+        prev_done = 0
+        interval = max(1, int(summary_interval_sec)) if summary_interval_sec and summary_interval_sec > 0 else 0
+        if interval <= 0:
+            return
+        while not stop_heartbeat.wait(timeout=interval):
+            with tracker._lock:
+                done_now = tracker.processed
+                skip_now = tracker.skipped
+                fail_now = tracker.failed
+                disc_now = tracker.discovered
+                last_pack = tracker.last_completed_pack or "-"
+                elapsed_s = max(1.0, time.time() - tracker.start_time)
+            delta_done = done_now - prev_done
+            prev_done = done_now
+            window_rate_hr = delta_done * (3600.0 / interval)
+            key_stats = rot.get_stats()
+            msg = (
+                f"⏱️ [5-MIN STATS | {elapsed_s / 60.0:.1f}m elapsed] "
+                f"Analyzed: {done_now} total (+{delta_done} in last {interval / 60.0:.1f}m) | "
+                f"Skipped: {skip_now} | Failed: {fail_now} | Discovered: {disc_now} | "
+                f"Speed: ~{window_rate_hr:.0f}/hr | Active Keys: {key_stats['active_keys']}/{key_stats['total_keys']} | "
+                f"Last: '{last_pack}'"
+            )
+            print("\n" + msg + "\n", flush=True)
+            tel.log_event("STATS", last_pack, "-", "-", "-", msg)
+
+    heartbeat_thread = threading.Thread(target=_stats_heartbeat_loop, name="StatsHeartbeat", daemon=True)
+    if summary_interval_sec and summary_interval_sec > 0:
+        heartbeat_thread.start()
+
     start_key = _natural_sort_key(start_from.strip()) if start_from and start_from.strip() else None
     print(f"🔍 Streaming scan started ({order_clean}) on: {root_folder}", flush=True)
     queued_count = 0
@@ -667,10 +701,13 @@ def run_batch(
         # Wait for all queued tasks to finish
         work_queue.join()
     finally:
+        stop_heartbeat.set()
         for _ in range(workers):
             work_queue.put(None)
         for t in worker_threads:
             t.join(timeout=5.0)
+        if heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=2.0)
         tracker.save_checkpoint(tracker.last_completed_pack or root_folder, "finished", f"queued={queued_count}", force_drive_sync=True)
         tel.update_batch_state(running=False, scanning=False)
 
