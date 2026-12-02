@@ -32,6 +32,7 @@ def main():
     parser.add_argument("--workers", type=int, default=4, help="Parallel workers when using --auto-batch")
     parser.add_argument("--order", choices=["forward", "reverse", "random"], default="forward", help="Folder scan order (use 'reverse' on 2nd Colab)")
     parser.add_argument("--start-from", type=str, default=None, help="Optional folder/number prefix to jump from (natural numeric sort)")
+    parser.add_argument("--from-start", action="store_true", help="Ignore Drive resume checkpoint and sweep from folder #1")
     args = parser.parse_args()
 
     stats = rotator.get_stats()
@@ -53,6 +54,7 @@ def main():
                     telemetry=shared_telemetry,
                     scan_order=args.order,
                     start_from=args.start_from,
+                    resume=not args.from_start,
                 )
 
             bt = threading.Thread(target=_bg_batch, daemon=True)
