@@ -391,8 +391,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
     "bazaarlink": {
         "display_name": "BazaarLink",
         "base_url": "https://bazaarlink.ai/api/v1",
-        "vision_models": ["auto:free"],
-        "text_models": ["auto:free"],
+        "vision_models": ["qwen/qwen3.7-flash:free", "deepseek-v4.1-flash-1017", "qwen3.8-max"],
+        "text_models": ["auto:free", "qwen/qwen3.7-flash:free"],
         "supports_vision": True,
         "rpm_limit": 10,
         "rpd_limit": 200,
@@ -402,8 +402,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
     "tokenreply": {
         "display_name": "TokenReply",
         "base_url": "https://api.tokenreply.com/v1",
-        "vision_models": ["gemini-2.5-flash", "gpt-4o-mini"],
-        "text_models": ["deepseek-chat"],
+        "vision_models": ["gemini-2.5-flash", "nemotron-3.5-super-vl-free", "gemini-3-flash", "gemini-3.8-flash"],
+        "text_models": ["nemotron-3.5-lightning-free", "deepseek-v4.1-flash-free"],
         "supports_vision": True,
         "rpm_limit": 10,
         "rpd_limit": 200,
@@ -729,10 +729,16 @@ class MultiKeyRotator:
         if k.startswith(("cfut_", "cfat_")) or re.match(r"^[0-9a-f]{32}:", k, re.I):
             return "cloudflare"
         if re.match(r"^[0-9a-f]{32}\.[A-Za-z0-9_-]{8,}$", k, re.I):
-            return "zhipu"
+            return "ollama" if fallback_sk_provider == "ollama" else "zhipu"
         if k.startswith("csk-"):
             return "cerebras"
+        if k.startswith("mstrl_"):
+            return "mistral"
+        if k.startswith("sk-bl-"):
+            return "bazaarlink"
         if k.startswith("sk-"):
+            return fallback_sk_provider
+        if fallback_sk_provider in PROVIDER_CONFIGS and re.match(r"^[A-Za-z0-9_.-]{24,}$", k):
             return fallback_sk_provider
         return "openrouter"
 
@@ -745,7 +751,7 @@ class MultiKeyRotator:
             return False
         known_prefixes = (
             "AIza", "AQ.", "nvapi-", "ek-", "sk-orca-", "hf_",
-            "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-",
+            "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-", "mstrl_",
         )
         if t.startswith(known_prefixes):
             return True
@@ -828,18 +834,21 @@ class MultiKeyRotator:
                 if not line:
                     continue
 
-                # Extract provider hints from headers/comments/URLs (e.g. '#nvidia', '# [z.ai](...)', 'siliconflow')
+                # Extract provider hints from headers/comments/URLs (e.g. '#nvidia', '# [z.ai](...)', 'siliconflow', '# ollma')
                 if line.startswith("#") or (len(line) < 40 and not self._is_likely_api_key(line) and ":" not in line):
                     low_hdr = line.lstrip("#").strip().lower()
-                    for domain, pname in URL_PROVIDER_HINTS.items():
-                        if domain in low_hdr:
-                            context_provider = pname
-                            break
+                    if "ollma" in low_hdr or "ollama" in low_hdr:
+                        context_provider = "ollama"
                     else:
-                        for pid in PROVIDER_CONFIGS:
-                            if re.search(rf"(?<![a-z0-9]){re.escape(pid)}(?![a-z0-9])", low_hdr):
-                                context_provider = pid
+                        for domain, pname in URL_PROVIDER_HINTS.items():
+                            if domain in low_hdr:
+                                context_provider = pname
                                 break
+                        else:
+                            for pid in PROVIDER_CONFIGS:
+                                if re.search(rf"(?<![a-z0-9]){re.escape(pid)}(?![a-z0-9])", low_hdr):
+                                    context_provider = pid
+                                    break
                     if line.startswith("#") or not self._is_likely_api_key(line):
                         continue
 
@@ -890,7 +899,10 @@ class MultiKeyRotator:
                         provider = "cloudflare"
                         key = line
                 if not key:
-                    if not self._is_likely_api_key(line):
+                    is_key = self._is_likely_api_key(line) or bool(
+                        context_provider and re.match(r"^[A-Za-z0-9_.-]{24,}$", line)
+                    )
+                    if not is_key:
                         continue
                     key = line
                     # Prefix detection takes priority over URL context unless generic sk-
