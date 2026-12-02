@@ -61,8 +61,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
     "gemini": {
         "display_name": "Google Gemini",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "vision_models": ["gemini-2.5-flash", "gemini-2.0-flash"],
-        "text_models": ["gemini-2.5-flash", "gemini-2.0-flash"],
+        "vision_models": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-3-flash-preview", "gemma-4-31b-it", "gemini-2.5-flash"],
+        "text_models": ["gemini-3.8-flash", "gemini-2.5-flash", "gemma-4-31b-it"],
         "supports_vision": True,
         "rpm_limit": 14,
         "rpd_limit": 1500,
@@ -245,9 +245,9 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
         "display_name": "NVIDIA NIM",
         "base_url": "https://integrate.api.nvidia.com/v1",
         "vision_models": [
-            "meta/llama-3.2-90b-vision-instruct",
-            "meta/llama-3.2-11b-vision-instruct",
-            "nvidia/nemotron-nano-12b-v2-vl",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "google/gemma-3-12b-it",
+            "google/gemma-3-4b-it",
         ],
         "text_models": ["meta/llama-3.3-70b-instruct", "qwen/qwen2.5-coder-32b-instruct"],
         "supports_vision": True,
@@ -303,10 +303,10 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
     "zhipu": {
         "display_name": "Z.ai / Zhipu",
         "base_url": "https://api.z.ai/api/paas/v4",
-        "vision_models": ["glm-4.6v-flash", "glm-4v-flash"],
-        "text_models": ["glm-4.7-flash", "glm-4-flash"],
+        "vision_models": ["glm-4.6v-flash", "glm-5.3-flash"],
+        "text_models": ["glm-5.3-flash", "glm-4.7-flash"],
         "supports_vision": True,
-        "rpm_limit": 15,
+        "rpm_limit": 8,
         "rpd_limit": 300,
         "cooldown_rpm_seconds": 60,
         "cooldown_daily_seconds": 86400,
@@ -314,8 +314,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
     "electronhub": {
         "display_name": "ElectronHub",
         "base_url": "https://api.electronhub.ai/v1",
-        "vision_models": ["gemini-2.5-flash", "gpt-4o-mini"],
-        "text_models": ["deepseek-v3", "gpt-4o-mini"],
+        "vision_models": ["gemini-2.5-flash", "gemma-4-31b-it:free", "gemma-4-26b-a4b-it:free", "gemini-3.8-flash"],
+        "text_models": ["gpt-oss-120b:free", "deepseek-v4.1-flash:free"],
         "supports_vision": True,
         "rpm_limit": 15,
         "rpd_limit": 300,
@@ -336,8 +336,8 @@ PROVIDER_CONFIGS: Dict[str, Dict[str, Any]] = {
     "siliconflow": {
         "display_name": "SiliconFlow",
         "base_url": "https://api.siliconflow.com/v1",
-        "vision_models": ["Qwen/Qwen2.5-VL-72B-Instruct", "Qwen/Qwen2.5-VL-7B-Instruct"],
-        "text_models": ["Qwen/Qwen2.5-7B-Instruct", "THUDM/glm-4-9b-chat"],
+        "vision_models": ["deepseek-ai/DeepSeek-V4-Flash-Vision-Exp", "Qwen/Qwen3.8-27B"],
+        "text_models": ["Qwen/Qwen3.6-35B-A3B", "Qwen/Qwen3.8-27B"],
         "supports_vision": True,
         "rpm_limit": 15,
         "rpd_limit": 200,
@@ -704,10 +704,12 @@ class MultiKeyRotator:
     @staticmethod
     def detect_provider_by_prefix(key: str, fallback_sk_provider: str = "infron") -> str:
         k = key.strip()
-        if k.startswith("AIza"):
+        if k.startswith(("AIza", "AQ.")):
             return "gemini"
         if k.startswith("nvapi-"):
             return "nvidia"
+        if k.startswith("ek-"):
+            return "electronhub"
         if k.startswith("sk-orca-"):
             return "orcarouter"
         if k.startswith("hf_"):
@@ -726,6 +728,8 @@ class MultiKeyRotator:
             return "tokenharbor"
         if k.startswith(("cfut_", "cfat_")) or re.match(r"^[0-9a-f]{32}:", k, re.I):
             return "cloudflare"
+        if re.match(r"^[0-9a-f]{32}\.[A-Za-z0-9_-]{8,}$", k, re.I):
+            return "zhipu"
         if k.startswith("csk-"):
             return "cerebras"
         if k.startswith("sk-"):
@@ -739,8 +743,13 @@ class MultiKeyRotator:
             return False
         if t.startswith(("http://", "https://", "curl", "-", "{", "}", "[", "]", "#")):
             return False
-        known_prefixes = ("AIza", "nvapi-", "sk-orca-", "hf_", "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-")
+        known_prefixes = (
+            "AIza", "AQ.", "nvapi-", "ek-", "sk-orca-", "hf_",
+            "gsk_", "sk-", "rqsty-", "coa_", "thk_", "cfut_", "cfat_", "csk-",
+        )
         if t.startswith(known_prefixes):
+            return True
+        if re.match(r"^[0-9a-f]{32}\.[A-Za-z0-9_-]{8,}$", t, re.I):
             return True
         # account_id:token format
         if ":" in t and len(t.split(":", 1)[1]) >= 16:
@@ -816,8 +825,23 @@ class MultiKeyRotator:
 
             for raw_line in lines:
                 line = raw_line.strip().strip('"').strip("'").rstrip(",")
-                if not line or line.startswith("#"):
+                if not line:
                     continue
+
+                # Extract provider hints from headers/comments/URLs (e.g. '#nvidia', '# [z.ai](...)', 'siliconflow')
+                if line.startswith("#") or (len(line) < 40 and not self._is_likely_api_key(line) and ":" not in line):
+                    low_hdr = line.lstrip("#").strip().lower()
+                    for domain, pname in URL_PROVIDER_HINTS.items():
+                        if domain in low_hdr:
+                            context_provider = pname
+                            break
+                    else:
+                        for pid in PROVIDER_CONFIGS:
+                            if re.search(rf"(?<![a-z0-9]){re.escape(pid)}(?![a-z0-9])", low_hdr):
+                                context_provider = pid
+                                break
+                    if line.startswith("#") or not self._is_likely_api_key(line):
+                        continue
 
                 # Ignore curl command noise except extracting cfut_ or account_id hints
                 if line.lower().startswith(("curl ", "-h ", "--header")):
@@ -899,9 +923,9 @@ class MultiKeyRotator:
         user_selected = ps.get("selected_model")
 
         if require_vision:
-            models = ([user_selected] if user_selected else []) + list(discovered.get("vision", [])) + list(cfg.get("vision_models", []))
+            models = ([user_selected] if user_selected else []) + list(cfg.get("vision_models", [])) + list(discovered.get("vision", []))
         else:
-            models = ([user_selected] if user_selected else []) + list(discovered.get("text", [])) + list(cfg.get("text_models", []))
+            models = ([user_selected] if user_selected else []) + list(cfg.get("text_models", [])) + list(discovered.get("text", []))
 
         # Deduplicate while preserving order
         seen = set()
@@ -971,6 +995,16 @@ class MultiKeyRotator:
             for item in raw_items:
                 mid = item.get("id") or item.get("name") or ""
                 if not mid:
+                    continue
+                mid_l = mid.lower()
+                if any(
+                    bad in mid_l
+                    for bad in (
+                        "embed", "-tts", "tts-", "imagen", "-image", "image-gen",
+                        "lyria", "nano-banana", "guard", "rerank", "whisper",
+                        "moderation", "aqa", "veo", "music",
+                    )
+                ):
                     continue
                 arch = item.get("architecture") or {}
                 modalities = arch.get("input_modalities") or []
@@ -1236,7 +1270,8 @@ class MultiKeyRotator:
             try:
                 key_rotated = False
                 last_status_code = 0
-                for target_model in candidate_models[:3]:
+                try_models = candidate_models[:4]
+                for model_idx, target_model in enumerate(try_models):
                     last_model = target_model
                     self.telemetry.start_task(
                         task_id=task_id,
@@ -1264,7 +1299,8 @@ class MultiKeyRotator:
 
                     if status_code == 200 and data is not None:
                         choices = data.get("choices") or []
-                        content = choices[0]["message"]["content"] if choices else ""
+                        msg_obj = choices[0].get("message") or {} if choices else {}
+                        content = msg_obj.get("content") or msg_obj.get("reasoning_content") or ""
                         usage = data.get("usage") or {}
                         total_tokens = int(usage.get("total_tokens") or 0)
                         with self._lock:
@@ -1331,8 +1367,19 @@ class MultiKeyRotator:
                         break
 
                     if status_code in (401, 403):
+                        err_lower = error_body.lower()
+                        is_quota_err = any(w in err_lower for w in ("quota", "credit", "insufficient", "balance"))
+                        is_bad_key = any(w in err_lower for w in ("invalid api key", "invalid_api_key", "revoked", "expired"))
+                        if status_code == 403 and not is_quota_err and not is_bad_key and (model_idx + 1) < len(try_models):
+                            self.telemetry.update_task_status(
+                                task_id,
+                                "MODEL_FALLBACK",
+                                message=f"Model '{target_model}' returned 403, trying next model",
+                                level="WARN",
+                            )
+                            continue
                         with self._lock:
-                            if any(w in error_body.lower() for w in ("quota", "credit", "insufficient", "balance")):
+                            if is_quota_err:
                                 key_record.mark_exhausted("Quota or credits exhausted")
                                 msg = "Credits/Quota exhausted -> Rotating key"
                             else:
@@ -1368,6 +1415,14 @@ class MultiKeyRotator:
                         break
 
                     if status_code >= 500:
+                        if status_code in (502, 503, 524, 529) and (model_idx + 1) < len(try_models):
+                            self.telemetry.update_task_status(
+                                task_id,
+                                "MODEL_FALLBACK",
+                                message=f"Model '{target_model}' returned {status_code}, trying next model",
+                                level="WARN",
+                            )
+                            continue
                         with self._lock:
                             key_record.mark_cooldown(30, reason=f"Upstream error {status_code}")
                             self._save_keys_unlocked()
