@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--order", choices=["forward", "reverse", "random"], default="forward", help="Folder scan order (use 'reverse' on 2nd Colab)")
     parser.add_argument("--start-from", type=str, default=None, help="Optional folder/number prefix to jump from (natural numeric sort)")
     parser.add_argument("--from-start", action="store_true", help="Ignore Drive resume checkpoint and sweep from folder #1")
+    parser.add_argument("--max-images", type=int, default=10, help="Skip folders with more than N reference images (0 = no limit)")
     args = parser.parse_args()
 
     stats = rotator.get_stats()
@@ -55,6 +56,7 @@ def main():
                     scan_order=args.order,
                     start_from=args.start_from,
                     resume=not args.from_start,
+                    max_images_per_folder=args.max_images,
                 )
 
             bt = threading.Thread(target=_bg_batch, daemon=True)

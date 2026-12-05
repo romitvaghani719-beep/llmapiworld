@@ -48,6 +48,7 @@ for _noisy_logger in (
 logger = logging.getLogger("BatchDriveRunner")
 
 SKIP_MARKER_FILES = ("garment-analysis.json", "photoshoot.json")
+DEFAULT_MAX_IMAGES_PER_FOLDER = 10
 LOCK_FILENAME = ".garment-analysis.lock"
 DRIVE_PROGRESS_FILENAME = ".batch-progress.json"
 LOCK_STALE_SECONDS = 900  # 15 minutes stale TTL for crashed Colab sessions
@@ -497,12 +498,20 @@ def process_single_pack(
     preferred_provider: Optional[str] = None,
     dispatch_seq: Optional[int] = None,
     verify_html_template: bool = False,
+    max_images_per_folder: Optional[int] = DEFAULT_MAX_IMAGES_PER_FOLDER,
 ):
     if tracker.telemetry.batch_state.get("stop_requested"):
         tracker.resolve_dispatched(dispatch_seq)
         return
 
     pack_name = os.path.basename(os.path.normpath(folder_path))
+
+    if max_images_per_folder and max_images_per_folder > 0 and img_count > max_images_per_folder:
+        reason = f"Too many reference images ({img_count} > max {max_images_per_folder})"
+        tracker.record_skip(folder_path, reason, dispatch_seq=dispatch_seq)
+        tracker.telemetry.log_event("SKIP", pack_name, "-", "-", "-", f"Skipped ({reason})")
+        tracker.print_progress(pack_name, "⏩ SKIP", reason)
+        return
 
     # Acquire exclusive folder lock FIRST so no parallel thread/instance can analyze the same folder simultaneously
     lock_token = acquire_folder_lock(folder_path)
@@ -687,6 +696,7 @@ def run_batch(
     summary_interval_sec: int = 300,
     resume: bool = True,
     upgrade_html: bool = False,
+    max_images_per_folder: Optional[int] = DEFAULT_MAX_IMAGES_PER_FOLDER,
 ) -> Dict[str, int]:
     """
     Streaming producer-consumer batch analyzer:
@@ -732,6 +742,8 @@ def run_batch(
     print(f" Parallel Workers:  {workers} | Scan Order: {order_clean}" + (f" | Start From: {start_clean}" if start_clean else ""), flush=True)
     print(f" Key Pool:          {stats['total_keys']} Total ({stats['active_keys']} Active)", flush=True)
     print(f" Inferred Brand:    {custom_source or infer_brand_source(root_folder)}", flush=True)
+    max_img_desc = f"{max_images_per_folder} (skip >{max_images_per_folder})" if max_images_per_folder and max_images_per_folder > 0 else "Unlimited"
+    print(f" Max Images/Folder: {max_img_desc}", flush=True)
     print(" Skip Markers:      garment-analysis.json, photoshoot.json | Lock: .garment-analysis.lock", flush=True)
     if auto_resume_rel:
         print(
@@ -790,6 +802,7 @@ def run_batch(
                     preferred_provider=preferred_provider,
                     dispatch_seq=disp_seq,
                     verify_html_template=upgrade_html,
+                    max_images_per_folder=max_images_per_folder,
                 )
             finally:
                 work_queue.task_done()
@@ -871,6 +884,13 @@ def run_batch(
                             tracker.print_progress(pack_name, "⏩ SKIP", f"Already has {existing_marker}")
                         continue
 
+                if max_images_per_folder and max_images_per_folder > 0 and image_count > max_images_per_folder:
+                    reason = f"Too many reference images ({image_count} > max {max_images_per_folder})"
+                    tracker.record_skip(dirpath, reason, dispatch_seq=disp_seq)
+                    tel.log_event("SKIP", pack_name, "-", "-", "-", f"Skipped ({reason})")
+                    tracker.print_progress(pack_name, "⏩ SKIP", reason)
+                    continue
+
                 if is_folder_locked(dirpath):
                     tracker.record_skip(dirpath, "Locked by another active worker", dispatch_seq=disp_seq)
                     tel.log_event("LOCKED", pack_name, "-", "-", "-", "Skipped (locked by another worker)")
@@ -944,6 +964,7 @@ if __name__ == "__main__":
     parser.add_argument("--limit", type=int, default=None, help="Optional limit of packs to process")
     parser.add_argument("--order", choices=["forward", "reverse", "random"], default="forward", help="Traversal order across parallel Colabs")
     parser.add_argument("--start-from", type=str, default=None, help="Optional folder/number prefix to jump to (natural numeric sort)")
+    parser.add_argument("--max-images", type=int, default=DEFAULT_MAX_IMAGES_PER_FOLDER, help="Skip folders with more than N reference images (0 = no limit)")
     args = parser.parse_args()
 
     run_batch(
@@ -957,4 +978,5 @@ if __name__ == "__main__":
         start_from=args.start_from,
         resume=not args.from_start,
         upgrade_html=args.upgrade_html,
+        max_images_per_folder=args.max_images,
     )
