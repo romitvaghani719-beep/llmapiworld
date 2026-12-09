@@ -124,6 +124,9 @@ def get_monitor_data():
                 data.get("successful_requests", 0),
                 data.get("failed_requests", 0),
                 data.get("tokens_used", 0),
+                f"{data.get('avg_latency_sec', 0.0)}s" if data.get("avg_latency_sec", 0.0) else "-",
+                f"{data.get('json_success_pct', 100.0)}%",
+                data.get("score", 0.0),
             ]
         )
 
@@ -641,7 +644,7 @@ def create_dashboard() -> gr.Blocks:
 
                 gr.Markdown("#### 🏢 Provider Summary & Quota Stats")
                 provider_table = gr.Dataframe(
-                    headers=["Provider", "Total Keys", "Active", "In-Flight", "Cooldown", "Exhausted", "Total Req", "Success", "Failed", "Tokens"],
+                    headers=["Provider", "Total Keys", "Active", "In-Flight", "Cooldown", "Exhausted", "Total Req", "Success", "Failed", "Tokens", "Avg Speed", "JSON OK %", "Score"],
                     interactive=False,
                 )
 

@@ -864,12 +864,21 @@ def run_batch(
             prev_done = done_now
             window_rate_hr = delta_done * (3600.0 / interval)
             key_stats = rot.get_stats()
+            top_provs = sorted(
+                ((p, d) for p, d in key_stats.get("by_provider", {}).items() if d.get("successful_requests", 0) > 0),
+                key=lambda item: item[1].get("score", 0),
+                reverse=True,
+            )[:3]
+            prov_summary = ", ".join(
+                f"{p}:{d.get('avg_latency_sec', 0)}s/{d.get('json_success_pct', 100)}%" for p, d in top_provs
+            )
             msg = (
                 f"⏱️ [5-MIN STATS | {elapsed_s / 60.0:.1f}m elapsed] "
                 f"Analyzed: {done_now} total (+{delta_done} in last {interval / 60.0:.1f}m) | "
                 f"Skipped: {skip_now} | Failed: {fail_now} | Discovered: {disc_now} | "
-                f"Speed: ~{window_rate_hr:.0f}/hr | Active Keys: {key_stats['active_keys']}/{key_stats['total_keys']} | "
-                f"Last: '{last_pack}'"
+                f"Speed: ~{window_rate_hr:.0f}/hr | Active Keys: {key_stats['active_keys']}/{key_stats['total_keys']}"
+                + (f" | Top: {prov_summary}" if prov_summary else "")
+                + f" | Last: '{last_pack}'"
             )
             print("\n" + msg + "\n", flush=True)
             tel.log_event("STATS", last_pack, "-", "-", "-", msg)

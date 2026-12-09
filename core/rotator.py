@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -50,6 +51,29 @@ def _summarize_http_error(status_code: int, error_body: str) -> str:
         pass
     clean_raw = re.sub(r"\s+", " ", raw).strip()
     return f"HTTP {status_code}: {clean_raw[:110]}" if clean_raw else f"HTTP {status_code}"
+
+
+def _extract_retry_after_seconds(headers: Any, error_body: str) -> Optional[float]:
+    """Extracts server-suggested retry wait seconds from Retry-After header or JSON body."""
+    if headers:
+        try:
+            ra = headers.get("retry-after") or headers.get("Retry-After")
+            if ra is not None:
+                val = float(str(ra).strip())
+                if val > 0:
+                    return min(600.0, max(1.0, val))
+        except (ValueError, TypeError):
+            pass
+    if error_body:
+        m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', error_body)
+        if not m:
+            m = re.search(r'try again in (\d+(?:\.\d+)?)\s*(?:s|sec|seconds)\b', error_body, re.I)
+        if m:
+            try:
+                return min(600.0, max(1.0, float(m.group(1))))
+            except ValueError:
+                pass
+    return None
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -509,20 +533,33 @@ class KeyRecord:
         self.recent_timestamps: List[float] = []
         self.daily_requests = 0
         self.daily_reset_at: float = time.time() + 86400
+        self.consecutive_429 = 0
+        self.next_ready_at: float = 0.0
+        self.ema_latency_sec: float = 0.0
         self.last_model: Optional[str] = None
         self.last_used: Optional[float] = None
         self.last_error: Optional[str] = None
 
+    def maybe_recover(self, now: Optional[float] = None) -> None:
+        """Auto-recovers expired cooldowns and 24h daily-quota exhaustions (keeps 402 credit-empty keys out)."""
+        ts = now or time.time()
+        if self.status == "cooldown" and self.cooldown_until and ts >= self.cooldown_until:
+            self.status = "active"
+            self.cooldown_until = None
+            self.last_error = None
+        if ts >= self.daily_reset_at:
+            self.daily_requests = 0
+            self.daily_reset_at = ts + 86400
+            if self.status == "exhausted" and "402" not in (self.last_error or ""):
+                self.status = "active"
+                self.cooldown_until = None
+                self.consecutive_429 = 0
+                self.last_error = None
+
     def prune_and_check_limits(self, rpm_limit: int, rpd_limit: int) -> Tuple[bool, str]:
         """Enforces per-key sliding-window RPM and daily RPD limits."""
         now = time.time()
-        if now >= self.daily_reset_at:
-            self.daily_requests = 0
-            self.daily_reset_at = now + 86400
-            if self.status == "exhausted":
-                self.status = "active"
-                self.cooldown_until = None
-                self.last_error = None
+        self.maybe_recover(now)
 
         self.recent_timestamps = [t for t in self.recent_timestamps if (now - t) < 60.0]
 
@@ -541,32 +578,40 @@ class KeyRecord:
 
         return True, ""
 
-    def record_dispatch(self) -> None:
+    def record_dispatch(self, rpm_limit: int = 20) -> None:
         now = time.time()
         self.recent_timestamps.append(now)
         self.daily_requests += 1
+        spacing = min(8.0, (60.0 / max(1, rpm_limit)) * 0.65)
+        self.next_ready_at = now + spacing
 
     def is_available(self, require_vision: bool = False) -> bool:
+        now = time.time()
+        self.maybe_recover(now)
         if self.status in ("disabled", "exhausted"):
             return False
         if require_vision and not self.supports_vision:
             return False
         if self.status == "cooldown":
-            if self.cooldown_until and time.time() >= self.cooldown_until:
-                self.status = "active"
-                self.cooldown_until = None
-                return True
             return False
         return True
 
-    def mark_cooldown(self, seconds: int, reason: str = "Rate Limit (RPM/TPM)") -> None:
+    def mark_cooldown(self, seconds: int, reason: str = "Rate Limit (RPM/TPM)", is_rate_limit: bool = False) -> None:
+        now = time.time()
+        if is_rate_limit:
+            self.consecutive_429 += 1
+            mult = min(4, 2 ** (self.consecutive_429 - 1))
+            wait_sec = int(min(300.0, max(5.0, seconds * mult + random.uniform(1.0, 5.0))))
+        else:
+            wait_sec = max(1, int(seconds))
         self.status = "cooldown"
-        self.cooldown_until = time.time() + seconds
+        self.cooldown_until = now + wait_sec
+        self.next_ready_at = max(self.next_ready_at, self.cooldown_until)
         self.failed_requests += 1
         self.total_requests += 1
-        self.last_used = time.time()
-        self.last_error = f"{reason} (cooldown {seconds}s)"
-        logger.warning(f"Key [{self.provider}:{self.masked_key}] COOLDOWN {seconds}s: {reason}")
+        self.last_used = now
+        self.last_error = f"{reason} (cooldown {wait_sec}s)"
+        logger.warning(f"Key [{self.provider}:{self.masked_key}] COOLDOWN {wait_sec}s: {reason}")
 
     def mark_exhausted(self, reason: str = "Daily Quota Depleted") -> None:
         self.status = "exhausted"
@@ -577,12 +622,15 @@ class KeyRecord:
         self.last_error = reason
         logger.error(f"Key [{self.provider}:{self.masked_key}] EXHAUSTED: {reason}")
 
-    def mark_success(self, model_name: Optional[str] = None, tokens: int = 0) -> None:
+    def mark_success(self, model_name: Optional[str] = None, tokens: int = 0, latency_sec: float = 0.0) -> None:
         self.status = "active"
         self.cooldown_until = None
+        self.consecutive_429 = 0
         self.total_requests += 1
         self.successful_requests += 1
         self.tokens_used += max(0, tokens)
+        if latency_sec and latency_sec > 0:
+            self.ema_latency_sec = latency_sec if self.ema_latency_sec <= 0 else (0.75 * self.ema_latency_sec + 0.25 * latency_sec)
         if model_name:
             self.last_model = model_name
         self.last_used = time.time()
@@ -640,8 +688,15 @@ class MultiKeyRotator:
         self.keys: List[KeyRecord] = []
         self.discovered_models: Dict[str, Dict[str, List[str]]] = {}
         self.provider_settings: Dict[str, Dict[str, Any]] = {}
+        self.provider_perf: Dict[str, Dict[str, Any]] = {}
+        self.model_health: Dict[str, Dict[str, Any]] = {}
         self._probed_providers: set = set()
         self.default_cloudflare_account_id: str = ""
+        self._http_client = (
+            httpx.Client(timeout=55.0, limits=httpx.Limits(max_connections=80, max_keepalive_connections=40))
+            if HAS_HTTPX
+            else None
+        )
         self._load_keys()
 
     def get_provider_limits(self, provider: str) -> Tuple[int, int]:
@@ -939,22 +994,29 @@ class MultiKeyRotator:
         else:
             models = ([user_selected] if user_selected else []) + list(cfg.get("text_models", [])) + list(discovered.get("text", []))
 
-        # Deduplicate while preserving order
+        # Deduplicate while preserving order, placing quarantined/unhealthy models at the end
+        now = time.time()
         seen = set()
-        unique = []
-        for m in models:
-            if m and m not in seen:
+        healthy: List[str] = []
+        quarantined: List[str] = []
+        with self._lock:
+            for m in models:
+                if not m or m in seen:
+                    continue
                 seen.add(m)
-                unique.append(m)
-        return unique or ["gpt-4o-mini"]
+                mh = self.model_health.get(f"{provider}::{m}")
+                if mh and float(mh.get("unhealthy_until") or 0) > now:
+                    quarantined.append(m)
+                else:
+                    healthy.append(m)
+        return (healthy + quarantined) or ["gpt-4o-mini"]
 
     def _http_get_json(self, url: str, headers: Dict[str, str], timeout: float = 15.0) -> Tuple[int, Any, str]:
-        if HAS_HTTPX:
-            with httpx.Client(timeout=timeout) as client:
-                resp = client.get(url, headers=headers)
-                if resp.status_code == 200:
-                    return 200, resp.json(), ""
-                return resp.status_code, None, resp.text
+        if HAS_HTTPX and self._http_client is not None:
+            resp = self._http_client.get(url, headers=headers, timeout=timeout)
+            if resp.status_code == 200:
+                return 200, resp.json(), ""
+            return resp.status_code, None, resp.text
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -963,21 +1025,22 @@ class MultiKeyRotator:
             return he.code, None, he.read().decode("utf-8", errors="replace")
 
     def _http_post_json(
-        self, url: str, headers: Dict[str, str], payload: Dict[str, Any], timeout: float = 90.0
-    ) -> Tuple[int, Any, str]:
-        if HAS_HTTPX:
-            with httpx.Client(timeout=timeout) as client:
-                resp = client.post(url, headers=headers, json=payload)
-                if resp.status_code == 200:
-                    return 200, resp.json(), ""
-                return resp.status_code, None, resp.text
+        self, url: str, headers: Dict[str, str], payload: Dict[str, Any], timeout: float = 55.0
+    ) -> Tuple[int, Any, str, Optional[float]]:
+        if HAS_HTTPX and self._http_client is not None:
+            resp = self._http_client.post(url, headers=headers, json=payload, timeout=timeout)
+            if resp.status_code == 200:
+                return 200, resp.json(), "", None
+            body = resp.text
+            return resp.status_code, None, body, _extract_retry_after_seconds(resp.headers, body)
         req_data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=req_data, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8")), ""
+                return resp.status, json.loads(resp.read().decode("utf-8")), "", None
         except urllib.error.HTTPError as he:
-            return he.code, None, he.read().decode("utf-8", errors="replace")
+            body = he.read().decode("utf-8", errors="replace")
+            return he.code, None, body, _extract_retry_after_seconds(he.headers, body)
 
     def probe_provider_models(self, key_record: KeyRecord) -> Dict[str, Any]:
         """
@@ -1086,32 +1149,134 @@ class MultiKeyRotator:
             )
         return results
 
+    def _record_provider_event_unlocked(
+        self,
+        provider: str,
+        http_ok: Optional[bool] = None,
+        rate_limited: bool = False,
+        timed_out: bool = False,
+        latency_sec: Optional[float] = None,
+    ) -> None:
+        p = self.provider_perf.setdefault(
+            provider,
+            {"requests": 0, "http_ok": 0, "json_ok": 0, "json_fail": 0, "rate_limits": 0, "timeouts": 0, "ema_latency": 0.0},
+        )
+        p["requests"] = int(p.get("requests", 0)) + 1
+        if http_ok:
+            p["http_ok"] = int(p.get("http_ok", 0)) + 1
+        if rate_limited:
+            p["rate_limits"] = int(p.get("rate_limits", 0)) + 1
+        if timed_out:
+            p["timeouts"] = int(p.get("timeouts", 0)) + 1
+        if latency_sec and latency_sec > 0:
+            prev = float(p.get("ema_latency") or 0.0)
+            p["ema_latency"] = latency_sec if prev <= 0 else (0.75 * prev + 0.25 * latency_sec)
+
+    def _mark_model_health_unlocked(
+        self,
+        provider: str,
+        model: str,
+        healthy: bool,
+        cooldown_seconds: int = 1800,
+        reason: str = "",
+    ) -> None:
+        if not model:
+            return
+        mkey = f"{provider}::{model}"
+        entry = self.model_health.setdefault(mkey, {"ok": 0, "fail": 0, "unhealthy_until": 0.0, "last_reason": ""})
+        if healthy:
+            entry["ok"] = int(entry.get("ok", 0)) + 1
+            entry["unhealthy_until"] = 0.0
+            entry["last_reason"] = ""
+        else:
+            entry["fail"] = int(entry.get("fail", 0)) + 1
+            entry["unhealthy_until"] = time.time() + cooldown_seconds
+            entry["last_reason"] = reason[:100]
+
+    def report_quality_outcome(
+        self,
+        provider: str,
+        model: str,
+        valid_json: bool,
+        key_id: Optional[str] = None,
+        latency_sec: Optional[float] = None,
+    ) -> None:
+        """Feeds downstream JSON validity & total parse latency back into provider/model scheduling scores."""
+        if not provider:
+            return
+        with self._lock:
+            p = self.provider_perf.setdefault(
+                provider,
+                {"requests": 0, "http_ok": 0, "json_ok": 0, "json_fail": 0, "rate_limits": 0, "timeouts": 0, "ema_latency": 0.0},
+            )
+            if valid_json:
+                p["json_ok"] = int(p.get("json_ok", 0)) + 1
+                if model:
+                    self._mark_model_health_unlocked(provider, model, healthy=True)
+            else:
+                p["json_fail"] = int(p.get("json_fail", 0)) + 1
+                if model:
+                    mkey = f"{provider}::{model}"
+                    mh = self.model_health.setdefault(mkey, {"ok": 0, "fail": 0, "unhealthy_until": 0.0, "last_reason": ""})
+                    mh["fail"] = int(mh.get("fail", 0)) + 1
+                    ok_cnt = int(mh.get("ok", 0))
+                    fail_cnt = int(mh.get("fail", 0))
+                    if fail_cnt >= 3 and (ok_cnt / max(1, ok_cnt + fail_cnt)) < 0.45:
+                        mh["unhealthy_until"] = time.time() + 900
+                        mh["last_reason"] = "Repeated invalid JSON"
+            if latency_sec and latency_sec > 0:
+                prev = float(p.get("ema_latency") or 0.0)
+                p["ema_latency"] = latency_sec if prev <= 0 else (0.75 * prev + 0.25 * latency_sec)
+            self._save_keys_unlocked()
+
+    def _compute_provider_score_unlocked(self, provider: str) -> float:
+        p = self.provider_perf.get(provider) or {}
+        reqs = int(p.get("requests", 0))
+        http_ok = int(p.get("http_ok", 0))
+        json_ok = int(p.get("json_ok", 0))
+        json_fail = int(p.get("json_fail", 0))
+        rate_limits = int(p.get("rate_limits", 0))
+        timeouts = int(p.get("timeouts", 0))
+        ema_lat = float(p.get("ema_latency") or 18.0)
+
+        # Smoothed priors so untested providers start neutral (~0.80 success, ~0.90 JSON)
+        success_rate = (http_ok + 4.0) / (reqs + 5.0)
+        json_total = json_ok + json_fail
+        json_rate = (json_ok + 4.5) / (json_total + 5.0)
+        speed_factor = 18.0 / max(4.0, ema_lat)
+        penalty_ratio = (rate_limits + 1.5 * timeouts) / max(5.0, reqs + 5.0)
+        stability = 1.0 / (1.0 + 3.0 * penalty_ratio)
+
+        # Slight early exploration boost for untested healthy providers (< 3 calls)
+        explore_bonus = 1.15 if reqs < 3 else 1.0
+        return round(success_rate * json_rate * speed_factor * stability * explore_bonus, 4)
+
     def select_next_key(
         self,
         require_vision: bool = False,
         preferred_provider: Optional[str] = None,
         exclude_key_ids: Optional[set] = None,
+        exclude_providers: Optional[set] = None,
     ) -> Optional[KeyRecord]:
         """
-        Selects the best available key respecting per-key RPM/RPD limits,
-        in-flight balancing, least-used sorting, and round-robin.
+        Two-stage performance scheduler:
+        Stage 1: Ranks providers by live latency, JSON validity, success rate & 429 stability
+                 (with ~12% controlled exploration + preference for cool-idle key pools).
+        Stage 2: Picks the coolest, least-loaded key inside that provider pool.
         """
         with self._lock:
             now = time.time()
             for k in self.keys:
-                if k.status == "cooldown" and k.cooldown_until and now >= k.cooldown_until:
-                    k.status = "active"
-                    k.cooldown_until = None
-                    k.last_error = None
+                k.maybe_recover(now)
 
-            candidates = []
+            candidates: List[KeyRecord] = []
             for k in self.keys:
                 if exclude_key_ids and k.key_id in exclude_key_ids:
                     continue
                 if not k.is_available(require_vision=require_vision):
                     continue
                 rpm_lim, rpd_lim = self.get_provider_limits(k.provider)
-                ok, reason = k.prune_and_check_limits(rpm_lim, rpd_lim)
+                ok, _ = k.prune_and_check_limits(rpm_lim, rpd_lim)
                 if ok:
                     candidates.append(k)
 
@@ -1122,11 +1287,49 @@ class MultiKeyRotator:
                 pref_candidates = [k for k in candidates if k.provider.lower() == preferred_provider.lower()]
                 if pref_candidates:
                     candidates = pref_candidates
+            elif exclude_providers:
+                non_excl = [k for k in candidates if k.provider not in exclude_providers]
+                if non_excl:
+                    candidates = non_excl
 
-            candidates.sort(key=lambda k: (k.in_flight, len(k.recent_timestamps), k.total_requests, k.last_used or 0))
-            chosen = candidates[0]
+            # Group candidate keys by provider for Level-1 Provider Selection
+            by_prov: Dict[str, List[KeyRecord]] = {}
+            for k in candidates:
+                by_prov.setdefault(k.provider, []).append(k)
+
+            if len(by_prov) == 1:
+                chosen_pool = next(iter(by_prov.values()))
+            else:
+                scored_provs = []
+                for prov, plist in by_prov.items():
+                    has_cool_idle = any(k.in_flight == 0 and now >= k.next_ready_at for k in plist)
+                    has_idle = any(k.in_flight == 0 for k in plist)
+                    score = self._compute_provider_score_unlocked(prov)
+                    scored_provs.append((has_cool_idle, has_idle, score, prov, plist))
+
+                scored_provs.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+                # Prefer pools with ready cool-idle keys; explore other healthy providers ~12% of the time
+                top_tier = [item for item in scored_provs if item[0] == scored_provs[0][0] and item[1] == scored_provs[0][1]]
+                if len(top_tier) > 1 and random.random() < 0.12:
+                    chosen_pool = random.choice(top_tier[1:])[4]
+                else:
+                    chosen_pool = scored_provs[0][4]
+
+            # Level-2 Key Selection: keep keys cool via in_flight=0, next_ready_at pacing, least RPM & fewest 429s
+            chosen_pool.sort(
+                key=lambda k: (
+                    k.in_flight,
+                    0.0 if now >= k.next_ready_at else (k.next_ready_at - now),
+                    len(k.recent_timestamps),
+                    k.consecutive_429,
+                    k.total_requests,
+                    k.last_used or 0.0,
+                )
+            )
+            chosen = chosen_pool[0]
+            rpm_lim, _ = self.get_provider_limits(chosen.provider)
             chosen.in_flight += 1
-            chosen.record_dispatch()
+            chosen.record_dispatch(rpm_limit=rpm_lim)
             return chosen
 
     def get_soonest_cooldown_wait(self, require_vision: bool = False) -> Optional[float]:
@@ -1187,12 +1390,13 @@ class MultiKeyRotator:
         temperature: float = 0.2,
         max_tokens: int = 4096,
         response_format: Optional[Dict[str, Any]] = None,
-        max_rotation_attempts: int = 25,
+        max_rotation_attempts: int = 16,
         task_label: str = "chat",
+        exclude_providers: Optional[set] = None,
     ) -> Dict[str, Any]:
         """
-        Dispatches request through rotating multi-provider key pool.
-        Preserves session context across 429/quota retries and auto-falls back across models.
+        Dispatches request through performance-weighted two-level provider + key rotation.
+        Preserves session context across 429/quota retries and caches model health.
         """
         attempts = 0
         tried_keys = set()
@@ -1207,6 +1411,7 @@ class MultiKeyRotator:
                 require_vision=require_vision,
                 preferred_provider=preferred_provider,
                 exclude_key_ids=tried_keys,
+                exclude_providers=exclude_providers,
             )
             if not key_record:
                 if preferred_provider:
@@ -1253,6 +1458,7 @@ class MultiKeyRotator:
 
             endpoint_url = f"{base_url}/chat/completions"
             provider_cfg = PROVIDER_CONFIGS.get(key_record.provider, PROVIDER_CONFIGS["openrouter"])
+            rpm_lim, _ = self.get_provider_limits(key_record.provider)
 
             # Lazy one-time model discovery per provider so aggregators use real live model IDs
             should_probe = False
@@ -1282,8 +1488,11 @@ class MultiKeyRotator:
             try:
                 key_rotated = False
                 last_status_code = 0
-                try_models = candidate_models[:4]
+                try_models = candidate_models[:3]
                 for model_idx, target_model in enumerate(try_models):
+                    if model_idx > 0:
+                        with self._lock:
+                            key_record.record_dispatch(rpm_limit=rpm_lim)
                     last_model = target_model
                     self.telemetry.start_task(
                         task_id=task_id,
@@ -1306,17 +1515,38 @@ class MultiKeyRotator:
                     logger.debug(
                         f"[{task_label}] Dispatching to [{key_record.provider}:{key_record.masked_key}] model='{target_model}'"
                     )
-                    status_code, data, error_body = self._http_post_json(endpoint_url, headers, payload, timeout=90.0)
+                    t_req = time.monotonic()
+                    status_code, data, error_body, retry_after_sec = self._http_post_json(
+                        endpoint_url, headers, payload, timeout=55.0
+                    )
+                    req_latency = time.monotonic() - t_req
                     last_status_code = status_code
 
                     if status_code == 200 and data is not None:
                         choices = data.get("choices") or []
                         msg_obj = choices[0].get("message") or {} if choices else {}
-                        content = msg_obj.get("content") or msg_obj.get("reasoning_content") or ""
+                        raw_content = msg_obj.get("content") or ""
+                        if not raw_content:
+                            reasoning_txt = msg_obj.get("reasoning_content") or ""
+                            if "{" in reasoning_txt and "}" in reasoning_txt:
+                                raw_content = reasoning_txt
+                            elif (model_idx + 1) < len(try_models):
+                                with self._lock:
+                                    self._mark_model_health_unlocked(
+                                        key_record.provider, target_model, False, cooldown_seconds=600, reason="Reasoning-only empty content"
+                                    )
+                                continue
+                            else:
+                                raw_content = reasoning_txt
+
                         usage = data.get("usage") or {}
                         total_tokens = int(usage.get("total_tokens") or 0)
                         with self._lock:
-                            key_record.mark_success(model_name=target_model, tokens=total_tokens)
+                            key_record.mark_success(model_name=target_model, tokens=total_tokens, latency_sec=req_latency)
+                            self._record_provider_event_unlocked(
+                                key_record.provider, http_ok=True, latency_sec=req_latency
+                            )
+                            self._mark_model_health_unlocked(key_record.provider, target_model, healthy=True)
                             self._save_keys_unlocked()
 
                         self.telemetry.finish_task(
@@ -1325,12 +1555,13 @@ class MultiKeyRotator:
                             provider=key_record.provider,
                             masked_key=key_record.masked_key,
                             model=target_model,
-                            message=f"Completed ({total_tokens} tokens)",
+                            message=f"Completed ({total_tokens} tokens, {req_latency:.1f}s)",
                         )
                         return {
-                            "content": content,
+                            "content": raw_content,
                             "key_record": key_record.to_dict(),
                             "model": target_model,
+                            "latency_sec": round(req_latency, 2),
                             "raw_response": data,
                             "attempts_used": attempts,
                         }
@@ -1346,13 +1577,17 @@ class MultiKeyRotator:
                             for marker in ("quotafailure", "perday", "daily limit", "daily free allocation", "exhausted")
                         )
                         with self._lock:
+                            self._record_provider_event_unlocked(key_record.provider, http_ok=False, rate_limited=True)
                             if is_daily:
                                 key_record.mark_exhausted(reason=f"Daily Quota Exceeded ({status_code})")
                                 msg = "Daily quota exhausted -> Rotating key"
                             else:
-                                cooldown_secs = provider_cfg.get("cooldown_rpm_seconds", 60)
-                                key_record.mark_cooldown(cooldown_secs, reason="Rate Limit 429")
-                                msg = f"429 cooldown ({cooldown_secs}s) -> Rotating key"
+                                base_cd = max(
+                                    int(retry_after_sec or 0),
+                                    int(provider_cfg.get("cooldown_rpm_seconds", 60)),
+                                )
+                                key_record.mark_cooldown(base_cd, reason="Rate Limit 429", is_rate_limit=True)
+                                msg = f"429 cooldown ({key_record.last_error}) -> Rotating key"
                             self._save_keys_unlocked()
                         logger.warning(f"[{task_label}] {key_record.provider}:{key_record.masked_key} {msg}")
                         self.telemetry.update_task_status(task_id, "ROTATING", message=msg, level="WARN")
@@ -1360,8 +1595,11 @@ class MultiKeyRotator:
                         break
 
                     if status_code == 402:
-                        # Insufficient credits for this model; try next model if it wasn't :free, otherwise mark exhausted
-                        if ":free" not in target_model.lower() and len(candidate_models) > 1:
+                        if ":free" not in target_model.lower() and len(try_models) > (model_idx + 1):
+                            with self._lock:
+                                self._mark_model_health_unlocked(
+                                    key_record.provider, target_model, False, cooldown_seconds=1800, reason="Paid model (402)"
+                                )
                             self.telemetry.update_task_status(
                                 task_id,
                                 "MODEL_FALLBACK",
@@ -1370,6 +1608,7 @@ class MultiKeyRotator:
                             )
                             continue
                         with self._lock:
+                            self._record_provider_event_unlocked(key_record.provider, http_ok=False)
                             key_record.mark_exhausted("Credits/Balance exhausted (402)")
                             self._save_keys_unlocked()
                         self.telemetry.update_task_status(
@@ -1383,6 +1622,10 @@ class MultiKeyRotator:
                         is_quota_err = any(w in err_lower for w in ("quota", "credit", "insufficient", "balance"))
                         is_bad_key = any(w in err_lower for w in ("invalid api key", "invalid_api_key", "revoked", "expired"))
                         if status_code == 403 and not is_quota_err and not is_bad_key and (model_idx + 1) < len(try_models):
+                            with self._lock:
+                                self._mark_model_health_unlocked(
+                                    key_record.provider, target_model, False, cooldown_seconds=1800, reason="Model returned 403"
+                                )
                             self.telemetry.update_task_status(
                                 task_id,
                                 "MODEL_FALLBACK",
@@ -1391,6 +1634,7 @@ class MultiKeyRotator:
                             )
                             continue
                         with self._lock:
+                            self._record_provider_event_unlocked(key_record.provider, http_ok=False)
                             if is_quota_err:
                                 key_record.mark_exhausted("Quota or credits exhausted")
                                 msg = "Credits/Quota exhausted -> Rotating key"
@@ -1406,13 +1650,16 @@ class MultiKeyRotator:
                         key_rotated = True
                         break
 
-                    if status_code in (400, 404, 422):
-                        # Possibly unsupported model ID or vision unsupported on this model; try next candidate model
+                    if status_code in (400, 404, 410, 422):
                         err_lower = error_body.lower()
-                        if any(
+                        if status_code in (404, 410) or any(
                             hint in err_lower
                             for hint in ("model", "not found", "unsupported", "image", "vision", "multimodal", "does not exist")
                         ):
+                            with self._lock:
+                                self._mark_model_health_unlocked(
+                                    key_record.provider, target_model, False, cooldown_seconds=1800, reason=f"HTTP {status_code}"
+                                )
                             self.telemetry.update_task_status(
                                 task_id,
                                 "MODEL_FALLBACK",
@@ -1421,6 +1668,7 @@ class MultiKeyRotator:
                             )
                             continue
                         with self._lock:
+                            self._record_provider_event_unlocked(key_record.provider, http_ok=False)
                             key_record.mark_failure(last_error_details)
                             self._save_keys_unlocked()
                         key_rotated = True
@@ -1428,6 +1676,10 @@ class MultiKeyRotator:
 
                     if status_code >= 500:
                         if status_code in (502, 503, 524, 529) and (model_idx + 1) < len(try_models):
+                            with self._lock:
+                                self._mark_model_health_unlocked(
+                                    key_record.provider, target_model, False, cooldown_seconds=180, reason=f"HTTP {status_code} overload"
+                                )
                             self.telemetry.update_task_status(
                                 task_id,
                                 "MODEL_FALLBACK",
@@ -1436,7 +1688,8 @@ class MultiKeyRotator:
                             )
                             continue
                         with self._lock:
-                            key_record.mark_cooldown(30, reason=f"Upstream error {status_code}")
+                            self._record_provider_event_unlocked(key_record.provider, http_ok=False)
+                            key_record.mark_cooldown(int(retry_after_sec or 30), reason=f"Upstream error {status_code}")
                             self._save_keys_unlocked()
                         logger.warning(f"[{task_label}] {key_record.provider} {last_error_details} -> Rotating key")
                         self.telemetry.update_task_status(
@@ -1447,6 +1700,7 @@ class MultiKeyRotator:
 
                 if not key_rotated:
                     with self._lock:
+                        self._record_provider_event_unlocked(key_record.provider, http_ok=False)
                         if last_status_code == 402:
                             key_record.mark_exhausted("No active plan / credits exhausted (402)")
                             msg = f"[{key_record.provider}:{key_record.masked_key}] EXHAUSTED (402 credits/plan)"
@@ -1460,6 +1714,7 @@ class MultiKeyRotator:
                 last_error_details = str(e)
                 logger.warning(f"[{task_label}] Network timeout/error on {key_record.provider}:{key_record.masked_key} -> Rotating key")
                 with self._lock:
+                    self._record_provider_event_unlocked(key_record.provider, http_ok=False, timed_out=True)
                     key_record.mark_cooldown(30, reason=f"Connection error: {str(e)[:80]}")
                     self._save_keys_unlocked()
                 self.telemetry.update_task_status(
@@ -1485,7 +1740,11 @@ class MultiKeyRotator:
                 if k.status in ("cooldown", "exhausted", "disabled"):
                     k.status = "active"
                     k.cooldown_until = None
+                    k.consecutive_429 = 0
+                    k.next_ready_at = 0.0
                     k.last_error = None
+            for mh in self.model_health.values():
+                mh["unhealthy_until"] = 0.0
             self._save_keys_unlocked()
 
     def clear_all_keys(self) -> None:
@@ -1506,9 +1765,7 @@ class MultiKeyRotator:
             by_provider: Dict[str, Dict[str, Any]] = {}
 
             for k in self.keys:
-                if k.status == "cooldown" and k.cooldown_until and now >= k.cooldown_until:
-                    k.status = "active"
-                    k.cooldown_until = None
+                k.maybe_recover(now)
 
                 in_flight_total += k.in_flight
                 total_tokens += k.tokens_used
@@ -1524,6 +1781,10 @@ class MultiKeyRotator:
 
                 prov = k.provider
                 if prov not in by_provider:
+                    perf = self.provider_perf.get(prov) or {}
+                    j_ok = int(perf.get("json_ok", 0))
+                    j_fail = int(perf.get("json_fail", 0))
+                    j_tot = j_ok + j_fail
                     by_provider[prov] = {
                         "total": 0,
                         "active": 0,
@@ -1535,6 +1796,9 @@ class MultiKeyRotator:
                         "successful_requests": 0,
                         "failed_requests": 0,
                         "tokens_used": 0,
+                        "avg_latency_sec": round(float(perf.get("ema_latency") or 0.0), 1),
+                        "json_success_pct": round((j_ok / j_tot * 100.0), 1) if j_tot > 0 else 100.0,
+                        "score": self._compute_provider_score_unlocked(prov),
                     }
                 p = by_provider[prov]
                 p["total"] += 1
@@ -1570,6 +1834,8 @@ class MultiKeyRotator:
                 "default_cloudflare_account_id": self.default_cloudflare_account_id,
                 "discovered_models": self.discovered_models,
                 "provider_settings": self.provider_settings,
+                "provider_perf": self.provider_perf,
+                "model_health": self.model_health,
                 "keys": [
                     {
                         "key_id": k.key_id,
@@ -1610,6 +1876,8 @@ class MultiKeyRotator:
                 self.default_cloudflare_account_id = raw.get("default_cloudflare_account_id", "")
                 self.discovered_models = raw.get("discovered_models", {})
                 self.provider_settings = raw.get("provider_settings", {})
+                self.provider_perf = raw.get("provider_perf", {})
+                self.model_health = raw.get("model_health", {})
                 items = raw.get("keys", [])
 
             self.keys = []

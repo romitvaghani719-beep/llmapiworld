@@ -4,6 +4,8 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from PIL import Image, ImageFilter, ImageStat
+
 from .garment_engine import GarmentAnalysisEngine
 from .html_renderer import render_garment_html
 from .rotator import MultiKeyRotator
@@ -28,13 +30,111 @@ def _get_drive_folder_url(folder_path: Optional[str]) -> str:
     return ""
 
 
+def _image_signature(image_src: Any) -> Tuple[Optional[List[int]], float]:
+    """Returns (64-pixel grayscale fingerprint, detail sharpness) for fast deduplication & selection."""
+    try:
+        if isinstance(image_src, str) and os.path.isfile(image_src):
+            with Image.open(image_src) as im:
+                gray = im.convert("L")
+                thumb = list(gray.resize((8, 8), Image.Resampling.BILINEAR).getdata())
+                edges = gray.resize((96, 96), Image.Resampling.BILINEAR).filter(ImageFilter.FIND_EDGES)
+                sharp = float(ImageStat.Stat(edges).stddev[0])
+                return thumb, sharp
+        if isinstance(image_src, Image.Image):
+            gray = image_src.convert("L")
+            thumb = list(gray.resize((8, 8), Image.Resampling.BILINEAR).getdata())
+            edges = gray.resize((96, 96), Image.Resampling.BILINEAR).filter(ImageFilter.FIND_EDGES)
+            sharp = float(ImageStat.Stat(edges).stddev[0])
+            return thumb, sharp
+    except Exception:
+        pass
+    return None, 0.0
+
+
 def _sample_images(image_entries: List[Tuple[str, Any]], max_images: int = 5) -> List[Tuple[str, Any]]:
-    """Evenly samples up to max_images representative shots so large packs (14+ images) fit provider limits."""
+    """
+    Deduplicates near-identical angles and selects up to max_images diverse, sharp shots
+    (covering front/main, back, close-up/detail, side, and evenly spaced views) while
+    preserving original folder ordering.
+    """
     if len(image_entries) <= max_images:
         return image_entries
-    step = (len(image_entries) - 1) / (max_images - 1)
-    indices = sorted({round(i * step) for i in range(max_images)})
-    return [image_entries[idx] for idx in indices]
+
+    # Score & deduplicate near-identical thumbnails (L1 distance <= 4.5 per pixel)
+    kept_indices: List[int] = []
+    kept_sigs: List[Tuple[Optional[List[int]], float]] = []
+    sigs: List[Tuple[Optional[List[int]], float]] = [_image_signature(src) for _, src in image_entries]
+
+    for idx, (thumb, sharp) in enumerate(sigs):
+        if thumb is None:
+            kept_indices.append(idx)
+            kept_sigs.append((thumb, sharp))
+            continue
+        dup_pos = None
+        for k_pos, (k_thumb, k_sharp) in enumerate(kept_sigs):
+            if k_thumb is None:
+                continue
+            avg_diff = sum(abs(a - b) for a, b in zip(thumb, k_thumb)) / 64.0
+            if avg_diff <= 4.5:
+                dup_pos = k_pos
+                break
+        if dup_pos is None:
+            kept_indices.append(idx)
+            kept_sigs.append((thumb, sharp))
+        elif sharp > kept_sigs[dup_pos][1]:
+            kept_indices[dup_pos] = idx
+            kept_sigs[dup_pos] = (thumb, sharp)
+
+    pool = kept_indices if len(kept_indices) >= max_images else list(range(len(image_entries)))
+    if len(pool) <= max_images:
+        return [image_entries[i] for i in sorted(pool)]
+
+    selected: List[int] = []
+    role_keywords = (
+        ("front", "main", "hero", "1"),
+        ("back", "rear"),
+        ("detail", "close", "zoom", "border", "fabric", "embroider", "texture"),
+        ("side", "full", "angle"),
+    )
+    for kws in role_keywords:
+        best_idx = None
+        best_score = -1.0
+        for idx in pool:
+            if idx in selected:
+                continue
+            fname_l = image_entries[idx][0].lower()
+            if any(kw in fname_l for kw in kws):
+                sc = sigs[idx][1]
+                if sc > best_score:
+                    best_score = sc
+                    best_idx = idx
+        if best_idx is not None and len(selected) < max_images:
+            selected.append(best_idx)
+
+    # Always include sharpest overall if main wasn't picked, then fill remaining slots evenly by spread
+    if len(selected) < max_images and pool:
+        if not selected:
+            sharpest = max(pool, key=lambda i: (sigs[i][1], -i))
+            selected.append(sharpest)
+        remaining = [i for i in pool if i not in selected]
+        needed = max_images - len(selected)
+        if remaining and needed > 0:
+            if len(remaining) <= needed:
+                selected.extend(remaining)
+            else:
+                step = (len(remaining) - 1) / max(1, needed - 1) if needed > 1 else 0
+                for n in range(needed):
+                    pick_pos = min(len(remaining) - 1, round(n * step)) if needed > 1 else len(remaining) // 2
+                    chosen_idx = remaining[pick_pos]
+                    if chosen_idx not in selected:
+                        selected.append(chosen_idx)
+        for i in pool:
+            if len(selected) >= max_images:
+                break
+            if i not in selected:
+                selected.append(i)
+
+    return [image_entries[i] for i in sorted(selected[:max_images])]
 
 
 class DrivePackAnalyzer:
@@ -158,6 +258,7 @@ Instructions:
         parsed_json: Optional[Dict[str, Any]] = None
         result: Optional[Dict[str, Any]] = None
         last_parse_err = ""
+        bad_json_providers: set = set()
 
         for parse_attempt in range(1, max_parse_retries + 2):
             result = self.rotator.execute_chat_completion(
@@ -167,14 +268,37 @@ Instructions:
                 temperature=0.1,
                 max_tokens=8192,
                 task_label=pack_id,
+                exclude_providers=bad_json_providers or None,
             )
+
+            used_prov = str((result.get("key_record") or {}).get("provider") or "").strip().lower()
+            used_key_id = (result.get("key_record") or {}).get("key_id")
+            used_model = str(result.get("model") or "")
+            used_latency = result.get("latency_sec")
 
             raw_text = result["content"]
             candidate = GarmentAnalysisEngine.clean_and_parse_json(raw_text)
 
             if isinstance(candidate, dict) and "error" not in candidate and isinstance(candidate.get("garment"), dict):
+                self.rotator.report_quality_outcome(
+                    provider=used_prov,
+                    model=used_model,
+                    valid_json=True,
+                    key_id=used_key_id,
+                    latency_sec=used_latency,
+                )
                 parsed_json = candidate
                 break
+
+            self.rotator.report_quality_outcome(
+                provider=used_prov,
+                model=used_model,
+                valid_json=False,
+                key_id=used_key_id,
+                latency_sec=used_latency,
+            )
+            if used_prov:
+                bad_json_providers.add(used_prov)
 
             last_parse_err = candidate.get("error", "Missing 'garment' object in parsed JSON") if isinstance(candidate, dict) else "Non-dict output"
             logger.warning(f"Pack '{pack_id}' parse attempt {parse_attempt} invalid ({last_parse_err}); retrying...")
