@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Lock
 from typing import Dict, Iterator, List, Optional, Tuple
 
@@ -87,12 +88,14 @@ def _read_lock_timestamp(lock_path: str) -> float:
         return 0.0
 
 
-def is_folder_locked(folder_path: str, stale_seconds: int = LOCK_STALE_SECONDS) -> bool:
+def is_folder_locked(folder_path: str, stale_seconds: int = LOCK_STALE_SECONDS, check_disk: bool = True) -> bool:
     """Returns True if the folder is currently locked by an active local thread or remote Drive worker."""
     canon = _canonical_folder(folder_path)
     with _FOLDER_LOCKS_MUTEX:
         if canon in _ACTIVE_FOLDER_LOCKS:
             return True
+    if not check_disk:
+        return False
     lock_path = os.path.join(folder_path, LOCK_FILENAME)
     if os.path.exists(lock_path):
         age = time.time() - _read_lock_timestamp(lock_path)
@@ -426,15 +429,16 @@ class BatchRunTracker:
                 "last_updated": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "last_updated_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
-            try:
-                os.makedirs(os.path.dirname(self.checkpoint_path) or ".", exist_ok=True)
-                with open(self.checkpoint_path, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2)
-            except Exception as e:
-                logger.error(f"Failed to write checkpoint: {e}")
+            if force_drive_sync or status != "skipped" or (self.skipped % 25 == 0):
+                try:
+                    os.makedirs(os.path.dirname(self.checkpoint_path) or ".", exist_ok=True)
+                    with open(self.checkpoint_path, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2)
+                except Exception as e:
+                    logger.error(f"Failed to write checkpoint: {e}")
 
             if self.drive_checkpoint_path and (
-                force_drive_sync or status in ("success", "failed") or (self.skipped % 10 == 0)
+                force_drive_sync or status in ("success", "failed") or (self.skipped % 50 == 0)
             ):
                 try:
                     with open(self.drive_checkpoint_path, "w", encoding="utf-8") as df:
@@ -585,6 +589,33 @@ def process_single_pack(
         release_folder_lock(folder_path, lock_token)
 
 
+def _scandir_sorted(folder_path: str) -> Optional[List[Tuple[str, bool, bool, str]]]:
+    """Reads and natural-sorts directory entries once, preserving .garment-analysis.lock visibility."""
+    try:
+        entries: List[Tuple[str, bool, bool, str]] = []
+        with os.scandir(folder_path) as it:
+            for e in it:
+                name = e.name
+                if name.startswith(".") and name != LOCK_FILENAME:
+                    continue
+                try:
+                    is_dir = e.is_dir()
+                    is_file = e.is_file() if not is_dir else False
+                except OSError:
+                    continue
+                if name == "photoshoot.json":
+                    try:
+                        if e.stat().st_size <= 50:
+                            continue
+                    except OSError:
+                        continue
+                entries.append((name, is_dir, is_file, e.path))
+        entries.sort(key=lambda item: _natural_sort_key(item[0]))
+        return entries
+    except OSError:
+        return None
+
+
 def _iter_folders_ordered(
     root_folder: str,
     scan_order: str = "forward",
@@ -595,91 +626,92 @@ def _iter_folders_ordered(
     """
     Iterates (dirpath, filenames) across root_folder using natural numeric sorting
     so folders like 1, 2, ..., 10, 11, ..., 100 are traversed in true progressive order.
-    Supports 'forward' (1..N), 'reverse' (N..1 for 2nd parallel Colab), and 'random',
-    plus instant O(1)-I/O subtree pruning past jump_relpath without calling scandir/stat
-    inside already-finished folders on Google Drive FUSE.
+    Uses sliding-window parallel scandir prefetching (12 threads) for fast Google Drive
+    scanning and instant O(1)-I/O subtree pruning past jump_relpath.
     """
     order = (scan_order or "forward").strip().lower()
     jump_parts = _rel_parts(jump_relpath or "") if order in ("forward", "reverse") else []
     jump_keys = [_natural_sort_key(p) for p in jump_parts]
 
+    prefetch_ahead = 24
+    pool = ThreadPoolExecutor(max_workers=12, thread_name_prefix="DriveScan")
+    prefetched: Dict[str, Future] = {}
+
     stack: List[Tuple[str, int, bool]] = [(root_folder, 0, bool(jump_keys))]
-    while stack:
-        current, depth, on_boundary = stack.pop()
-        try:
-            with os.scandir(current) as it:
-                raw_entries = list(it)
-        except OSError:
-            continue
-
-        raw_entries.sort(key=lambda e: _natural_sort_key(e.name))
-
-        subdirs: List[Tuple[str, bool]] = []
-        filenames: List[str] = []
-
-        check_boundary = on_boundary and depth < len(jump_keys)
-        if check_boundary:
-            target_key = jump_keys[depth]
-            target_text = jump_parts[depth].lower()
-            is_leaf_level = depth == (len(jump_keys) - 1)
-
-        for entry in raw_entries:
-            name = entry.name
-            if name.startswith("."):
-                continue
-            try:
-                is_dir = entry.is_dir()
-                is_file = entry.is_file() if not is_dir else False
-            except OSError:
+    try:
+        while stack:
+            current, depth, on_boundary = stack.pop()
+            fut = prefetched.pop(current, None)
+            raw_entries = fut.result() if fut is not None else _scandir_sorted(current)
+            if raw_entries is None:
                 continue
 
-            if is_file:
-                filenames.append(name)
-                continue
-            if not is_dir:
-                continue
+            subdirs: List[Tuple[str, bool]] = []
+            filenames: List[str] = []
 
-            child_boundary = False
+            check_boundary = on_boundary and depth < len(jump_keys)
             if check_boundary:
-                nkey = _natural_sort_key(name)
-                if is_leaf_level:
-                    if order == "forward":
-                        pruned = (nkey < target_key) if jump_inclusive else (nkey <= target_key)
-                    else:
-                        if jump_inclusive and name.lower().startswith(target_text):
-                            pruned = False
+                target_key = jump_keys[depth]
+                target_text = jump_parts[depth].lower()
+                is_leaf_level = depth == (len(jump_keys) - 1)
+
+            for name, is_dir, is_file, full_path in raw_entries:
+                if is_file:
+                    filenames.append(name)
+                    continue
+                if not is_dir:
+                    continue
+
+                child_boundary = False
+                if check_boundary:
+                    nkey = _natural_sort_key(name)
+                    if is_leaf_level:
+                        if order == "forward":
+                            pruned = (nkey < target_key) if jump_inclusive else (nkey <= target_key)
                         else:
-                            pruned = (nkey > target_key) if jump_inclusive else (nkey >= target_key)
-                    if pruned:
-                        if pruned_counter is not None:
-                            pruned_counter[0] += 1
-                        continue
-                else:
-                    if order == "forward":
-                        if nkey < target_key:
+                            if jump_inclusive and name.lower().startswith(target_text):
+                                pruned = False
+                            else:
+                                pruned = (nkey > target_key) if jump_inclusive else (nkey >= target_key)
+                        if pruned:
                             if pruned_counter is not None:
                                 pruned_counter[0] += 1
                             continue
-                        child_boundary = nkey == target_key
                     else:
-                        if nkey > target_key:
-                            if pruned_counter is not None:
-                                pruned_counter[0] += 1
-                            continue
-                        child_boundary = nkey == target_key
+                        if order == "forward":
+                            if nkey < target_key:
+                                if pruned_counter is not None:
+                                    pruned_counter[0] += 1
+                                continue
+                            child_boundary = nkey == target_key
+                        else:
+                            if nkey > target_key:
+                                if pruned_counter is not None:
+                                    pruned_counter[0] += 1
+                                continue
+                            child_boundary = nkey == target_key
 
-            subdirs.append((entry.path, child_boundary))
+                subdirs.append((full_path, child_boundary))
 
-        yield current, filenames
+            if subdirs:
+                if order == "reverse":
+                    subdirs.reverse()
+                elif order == "random":
+                    random.shuffle(subdirs)
+                # LIFO stack pops from end, so push in reverse of desired visit order
+                for child_path, child_bound in reversed(subdirs):
+                    stack.append((child_path, depth + 1, child_bound))
 
-        if subdirs:
-            if order == "reverse":
-                subdirs.reverse()
-            elif order == "random":
-                random.shuffle(subdirs)
-            # LIFO stack pops from end, so push in reverse of desired visit order
-            for child_path, child_bound in reversed(subdirs):
-                stack.append((child_path, depth + 1, child_bound))
+            # Prefetch upcoming stack entries concurrently before yielding current folder
+            for item_path, _, _ in reversed(stack[-prefetch_ahead:]):
+                if len(prefetched) >= prefetch_ahead:
+                    break
+                if item_path not in prefetched:
+                    prefetched[item_path] = pool.submit(_scandir_sorted, item_path)
+
+            yield current, filenames
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def run_batch(
@@ -873,11 +905,20 @@ def run_batch(
                 tracker.record_discovered(1)
                 pack_name = os.path.basename(os.path.normpath(dirpath))
                 disp_seq = tracker.register_dispatched(dirpath)
+                fset = set(filenames)
 
-                if skip_existing and any(m in filenames for m in SKIP_MARKER_FILES):
-                    existing_marker = check_existing_analysis(dirpath)
+                if skip_existing and (fset & set(SKIP_MARKER_FILES)):
+                    existing_marker: Optional[str] = None
+                    if not upgrade_html and "garment-analysis.json" in fset and "garment-analysis.html" in fset:
+                        existing_marker = "garment-analysis.json"
+                    elif not upgrade_html and "photoshoot.json" in fset and "garment-analysis.json" not in fset:
+                        existing_marker = "photoshoot.json"
+                    else:
+                        existing_marker = check_existing_analysis(dirpath)
+                        if existing_marker:
+                            ensure_html_for_existing_json(dirpath, existing_marker, verify_html_template=upgrade_html)
+
                     if existing_marker:
-                        ensure_html_for_existing_json(dirpath, existing_marker, verify_html_template=upgrade_html)
                         tracker.record_skip(dirpath, f"Already has {existing_marker}", dispatch_seq=disp_seq)
                         tel.log_event("SKIP", pack_name, "-", "-", "-", f"Skipped (already has {existing_marker})")
                         if tracker.skipped <= 3 or tracker.skipped % 25 == 0:
@@ -891,7 +932,7 @@ def run_batch(
                     tracker.print_progress(pack_name, "⏩ SKIP", reason)
                     continue
 
-                if is_folder_locked(dirpath):
+                if is_folder_locked(dirpath, check_disk=(LOCK_FILENAME in fset)):
                     tracker.record_skip(dirpath, "Locked by another active worker", dispatch_seq=disp_seq)
                     tel.log_event("LOCKED", pack_name, "-", "-", "-", "Skipped (locked by another worker)")
                     tracker.print_progress(pack_name, "🔒 LOCKED", "Locked by another Colab/worker")
